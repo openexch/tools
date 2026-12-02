@@ -1,6 +1,6 @@
 {
  "money_schema_version": 11,
- "note": "Confirmation plan of the cutover cut (confirmation.py): the union of the embedded and external night sets, the external-engine legs of the failover drills and the embedded legs of the activation cases, the gateway and projection control kinds, the cutover smoke with its controls, the red proofs, the observation drill, the market-data drills, core-boot, the kept cross-version cases and the console rollout gate. Every entry runs both engine driver modes unless its class is one-mode with a cite.",
+ "note": "Confirmation plan of the cutover cut (confirmation.py): the union of the embedded and external night sets, the external-engine legs of the failover drills and the embedded legs of the activation cases, the gateway and projection control kinds, the cutover smoke with its controls, the red proofs, the observation drill, the market-data drills, core-boot and the console rollout gate. The A05 upgrade, cross-version and rollback cases are retired with the clean genesis; they come back as a designed upgrade suite after v1.0.0. Every entry runs both engine driver modes unless its class is one-mode with a cite.",
  "rows": {
   "RC1": [
    "core-boot",
@@ -31,12 +31,6 @@
    "core-drill-a04-one-bridge-halt",
    "core-red-a04"
   ],
-  "RC2-A05": [
-   "core-drill-a05-fwd-upgrade",
-   "core-drill-a05-fwd-kill",
-   "core-drill-a05-bridge-upgrade",
-   "core-drill-a05-keep"
-  ],
   "RC2-A06": [
    "core-drill-a06-two-forwarders-ticks",
    "core-drill-meleader",
@@ -49,18 +43,7 @@
    "core-act-fwdfirst",
    "core-act-latemember",
    "core-act-leaderkill",
-   "core-act-nobridge",
-   "core-act-toolkill",
-   "core-act-toolkill-2",
-   "core-xver-ae-new-on-old-log",
-   "core-xver-ae-new-on-old-snaptail",
-   "core-xver-bridge-on-old-archive",
-   "core-xver-ctl-ae-same",
-   "core-xver-ctl-me-same",
-   "core-xver-ctl-x7-wiped",
-   "core-xver-me-new-on-old-log",
-   "core-xver-me-new-on-old-snapquiet",
-   "core-xver-me-new-on-old-snaptail"
+   "core-act-nobridge"
   ],
   "RCS": [
    "core-control-kill9-fullmode",
@@ -306,48 +289,6 @@
    ]
   },
   {
-   "id": "core-drill-a05-fwd-kill",
-   "scenario": "core-drill-a05-fwd-kill",
-   "class": "both",
-   "legs": [
-    {
-     "kind": "s17-a05"
-    },
-    {
-     "kind": "s17-a05-ext"
-    }
-   ]
-  },
-  {
-   "id": "core-drill-a05-bridge-upgrade",
-   "scenario": "core-drill-a05-bridge-upgrade",
-   "class": "both",
-   "legs": [
-    {
-     "kind": "s17-a05"
-    },
-    {
-     "kind": "s17-a05-reverse"
-    },
-    {
-     "kind": "s17-a05-ext"
-    }
-   ]
-  },
-  {
-   "id": "core-drill-a05-keep",
-   "scenario": "core-drill-a05-keep",
-   "class": "both",
-   "legs": [
-    {
-     "kind": "s17-a05-keep"
-    },
-    {
-     "kind": "s17-a05-keep-ext"
-    }
-   ]
-  },
-  {
    "id": "core-drill-fwdrestart",
    "scenario": "core-drill-fwdrestart",
    "class": "both",
@@ -392,25 +333,6 @@
     },
     {
      "kind": "s17-a03-ext"
-    }
-   ]
-  },
-  {
-   "id": "core-drill-a05-fwd-upgrade",
-   "scenario": "core-drill-a05-fwd-upgrade",
-   "class": "both",
-   "legs": [
-    {
-     "kind": "s17-a05"
-    },
-    {
-     "kind": "s17-a05-embedded"
-    },
-    {
-     "kind": "s17-a05-reverse"
-    },
-    {
-     "kind": "s17-a05-ext"
     }
    ]
   },
@@ -1246,154 +1168,8 @@
    ]
   },
   {
-   "id": "core-xver-me-new-on-old-snaptail",
-   "scenario": "core-xver-me-new-on-old-snaptail",
-   "class": "both",
-   "legs": [
-    {
-     "kind": "s17-xver"
-    },
-    {
-     "kind": "s17-xver-ext"
-    }
-   ]
-  },
-  {
-   "id": "core-xver-me-new-on-old-snapquiet",
-   "scenario": "core-xver-me-new-on-old-snapquiet",
-   "class": "both",
-   "legs": [
-    {
-     "kind": "s17-xver"
-    },
-    {
-     "kind": "s17-xver-ext"
-    }
-   ]
-  },
-  {
-   "id": "core-xver-me-new-on-old-log",
-   "scenario": "core-xver-me-new-on-old-log",
-   "class": "both",
-   "legs": [
-    {
-     "kind": "s17-xver"
-    },
-    {
-     "kind": "s17-xver-ext"
-    }
-   ]
-  },
-  {
-   "id": "core-xver-ae-new-on-old-snaptail",
-   "scenario": "core-xver-ae-new-on-old-snaptail",
-   "class": "both",
-   "legs": [
-    {
-     "kind": "s17-xver"
-    },
-    {
-     "kind": "s17-xver-ext"
-    }
-   ]
-  },
-  {
-   "id": "core-xver-ae-new-on-old-log",
-   "scenario": "core-xver-ae-new-on-old-log",
-   "class": "both",
-   "legs": [
-    {
-     "kind": "s17-xver"
-    },
-    {
-     "kind": "s17-xver-ext"
-    }
-   ]
-  },
-  {
-   "id": "core-xver-bridge-on-old-archive",
-   "scenario": "core-xver-bridge-on-old-archive",
-   "class": "both",
-   "legs": [
-    {
-     "kind": "s17-xver"
-    },
-    {
-     "kind": "s17-xver-ext"
-    }
-   ]
-  },
-  {
-   "id": "core-xver-ctl-me-same",
-   "scenario": "core-xver-ctl-me-same",
-   "class": "both",
-   "legs": [
-    {
-     "kind": "s17-xver"
-    },
-    {
-     "kind": "s17-xver-ext"
-    }
-   ],
-   "control": true
-  },
-  {
-   "id": "core-xver-ctl-ae-same",
-   "scenario": "core-xver-ctl-ae-same",
-   "class": "both",
-   "legs": [
-    {
-     "kind": "s17-xver"
-    },
-    {
-     "kind": "s17-xver-ext"
-    }
-   ],
-   "control": true
-  },
-  {
-   "id": "core-xver-ctl-x7-wiped",
-   "scenario": "core-xver-ctl-x7-wiped",
-   "class": "both",
-   "legs": [
-    {
-     "kind": "s17-xver"
-    },
-    {
-     "kind": "s17-xver-ext"
-    }
-   ],
-   "control": true
-  },
-  {
    "id": "core-act-leaderkill",
    "scenario": "core-act-leaderkill",
-   "class": "both",
-   "legs": [
-    {
-     "kind": "s17-act-embedded"
-    },
-    {
-     "kind": "s17-act"
-    }
-   ]
-  },
-  {
-   "id": "core-act-toolkill",
-   "scenario": "core-act-toolkill",
-   "class": "both",
-   "legs": [
-    {
-     "kind": "s17-act-embedded"
-    },
-    {
-     "kind": "s17-act"
-    }
-   ]
-  },
-  {
-   "id": "core-act-toolkill-2",
-   "scenario": "core-act-toolkill-2",
    "class": "both",
    "legs": [
     {

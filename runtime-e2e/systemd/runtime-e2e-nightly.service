@@ -29,8 +29,6 @@ Environment=NIGHTLY_HARNESS_COMMIT=REPLACE_WITH_THE_PINNED_TOOLS_COMMIT
 # Host paths, no defaults (a night stops naming the first one it needs and does not find):
 Environment=NIGHTLY_LOCK=REPLACE_WITH_THE_HEAVY_JOB_LOCK_FILE
 Environment=NIGHTLY_CUT=REPLACE_WITH_THE_CUT_MANIFEST
-Environment=CUT_OLD_PINS=REPLACE_WITH_THE_OLD_ARTIFACT_PINS_FILE
-Environment=MK_BIN_A=REPLACE_WITH_THE_BUILD_A_DIRECTORY
 Environment=MK_CUT_NC_DIR=REPLACE_WITH_THE_TEST_CONFIG_BUILD_OF_THE_CUT
 Environment=MK_NETFILTER_HELPER=REPLACE_WITH_THE_NETFILTER_HELPER_DIRECTORY
 # the ME tree's deploy/media-driver/driver.properties (pinned by sha256; the external-engine-driver kinds stage it)

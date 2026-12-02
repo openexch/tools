@@ -1785,78 +1785,16 @@ class ProjectorDriverFixtureTest(LifecycleBase):
         self.assertEqual(spawned[0][2]['PROJECTOR_DRIVER_MODE'], 'external')
 
 
-# ------------------------------------------------------------------ seeds, keep_state, member-aware
-# verify_funded, partial genesis and finish, the AE wipe of a foreign state
-
-import legacy_tag
+# ------------------------------------------------------------------ replace_slot, member-aware verify_funded, the AE wipe of a
+# foreign state
 
 
-def seed_tree(directory, name='me0', files=None):
-    src = Path(directory) / 'seeds' / name
-    for rel, data in (files or {'state/cluster/recording.log': b'\0' * 64, 'journal/node0/archive/0-0.rec': b'j' * 10}).items():
-        (src / rel).parent.mkdir(parents=True, exist_ok=True)
-        (src / rel).write_bytes(data)
-    return src
-
-
-class SeedStateTest(LifecycleBase):
-    ROLES = ('probe',)
-
-    def test_seed_copies_the_tree_before_the_member_starts_and_records_the_hash(self):
-        f = self.fx(roles=self.ROLES)
-        src = seed_tree(self.dir)
-        tree = legacy_tag.tree_hash(src)
-        w = f.seed_state('me0', src, tree['sha256'], witness={'shape': 'C'})
-        self.assertEqual((w['kind'], w['target'], w['tree']['sha256'], w['witness']), ('seed_state', 'me0', tree['sha256'],
-                                                                                       {'shape': 'C'}))
-        self.assertEqual(legacy_tag.tree_hash(f.root / 'state' / 'me0')['sha256'], tree['sha256'])
-        self.assertEqual(f.registry['seeded']['me0']['tree']['sha256'], tree['sha256'])
-        f.spawn('me0', ['java'], {})                                          # the seeded dir is the member's /data
-        create = [c for c in self.docker.calls if c[:2] == ['docker', 'create']][-1]
-        self.assertIn(f'type=bind,src={f.root / "state" / "me0"},dst=/data', create)
-
-    def test_seed_refuses_a_started_member_a_missing_source_and_a_changed_tree(self):
-        f = self.fx(roles=('probe', 'me1'))
-        src = seed_tree(self.dir)
-        tree = legacy_tag.tree_hash(src)['sha256']
-        with self.assertRaisesRegex(Violation, 'seed_state refuses me1: the member was already started'):
-            f.seed_state('me1', src, tree)
-        with self.assertRaisesRegex(Inconclusive, 'seed source missing'):
-            f.seed_state('me0', Path(self.dir) / 'nope', tree)
-        with self.assertRaisesRegex(Inconclusive, 'seed tree hash differs from the recorded one'):
-            f.seed_state('me0', src, '0' * 64)
-        with self.assertRaisesRegex(Violation, 'seed_state seeds an engine member only'):
-            f.seed_state('fwd0', src, tree)
-
-    def test_seed_parts_copies_only_the_named_subtrees(self):
-        f = self.fx(roles=self.ROLES)
-        src = seed_tree(self.dir)
-        w = f.seed_state('me2', src, legacy_tag.tree_hash(src)['sha256'], parts=('journal',))
-        self.assertEqual(w['parts'], ['journal'])
-        self.assertTrue((f.root / 'state' / 'me2' / 'journal' / 'node0' / 'archive' / '0-0.rec').is_file())
-        self.assertFalse((f.root / 'state' / 'me2' / 'state').exists())
-
-
-class ReplaceSlotKeepStateTest(LifecycleBase):
-    def test_keep_state_leaves_the_state_dir_for_the_new_binary(self):
-        f = self.fx()
-        (f.root / 'state' / 'fwd0' / 'checkpoint').write_text('kept')
-        self.docker.polite.update(fwd0=(0, 0.1)); f.stop('fwd0')
-        w = f.replace_slot('fwd0', 'forwarder_b', keep_state=True)
-        self.assertTrue(w['keep_state'])
-        self.assertEqual((f.root / 'state' / 'fwd0' / 'checkpoint').read_text(), 'kept')
-        self.assertFalse((f.root / 'state' / 'fwd0.gen1').exists())
-        self.assertTrue((f.root / 'logs' / 'fwd0.gen1.log').is_file())        # the old container's log is still evidence
-        self.assertEqual(w['state_dir'], str(f.root / 'state' / 'fwd0'))
-        self.assertIn('driver_dir', w)
-        create = [c for c in self.docker.calls if c[:2] == ['docker', 'create']][-1]
-        self.assertIn(f'type=bind,src={f.root / "state" / "fwd0"},dst=/data', create)
-
-    def test_default_replace_still_moves_the_state_aside(self):
+class ReplaceSlotStateTest(LifecycleBase):
+    def test_replace_moves_the_state_aside(self):
         f = self.fx()
         self.docker.polite.update(fwd0=(0, 0.1)); f.stop('fwd0')
         w = f.replace_slot('fwd0', 'forwarder_b')
-        self.assertFalse(w['keep_state'])
+        self.assertNotIn('keep_state', w)
         self.assertTrue((f.root / 'state' / 'fwd0.gen1').is_dir())
 
 
@@ -1893,50 +1831,6 @@ class VerifyFundedMemberAwareTest(LifecycleBase):
                 mock.patch('journal_decode.decode_dump', lambda lines, profile, require_end=False: [{'type': 'engine_config'}]), \
                 self.assertRaisesRegex(Inconclusive, 'verify_funded needs at least two ME members'):
             f.verify_funded({})
-
-
-class PartialGenesisTest(LifecycleBase):
-    def fx_core(self, results=None):
-        f = self.fx()
-        src = Path(self.dir) / 'ItCoreDriver.java'          # The rows come from the pinned driver source
-        src.write_text('.quoteAssetId(d.quoteAsset().id()).tickSize(1).minPrice(1).maxPrice(1_000_000_000_000_000L).lotSize(0);')
-        f.m['t1_core_driver'] = {'path': str(src), 'sha256': '0' * 64, 'source_path': str(src), 'source_sha256': '0' * 64}
-        self.sent = []
-        results = results or {}
-
-        def core(verb, principal, timeout=60, **kv):
-            self.sent.append((verb, principal, kv))
-            result = results.get(int(kv['version']), 'ACCEPTED')
-            return ('REFUSED' if result == 'REJECTED' else 'ANSWERED',
-                    {'verb': verb, 'replies': [{'t': 'AdminAck', 'ref': 70, 'result': result, 'reason': 0,
-                                                'configVersion': int(kv['version'])}]})
-        f.core = core
-        f.registry['lives'] = {'1': {'me': {'genesis_id': f.genesis_id(1)}, 'core': {'genesis_id': f.genesis_id(1)}}}
-        return f
-
-    def test_partial_genesis_sends_coreconfig_1_to_k_with_the_drivers_values(self):
-        f = self.fx_core()
-        out = f.core_genesis_partial({}, 2)
-        self.assertEqual([s[2]['version'] for s in self.sent], [1, 2])
-        self.assertEqual(self.sent[0], ('core-config', 'probe-admin', {'version': 1, 'behavior': 1, 'genesis': f.genesis_id(1),
-                                                                     'wire': 11, 'tick': 1, 'min': 1, 'max': 10**15,
-                                                                     'lot': 0}))
-        self.assertEqual(out['results'], [[1, 'ACCEPTED'], [2, 'ACCEPTED']])
-        self.assertEqual(f.registry['partial_genesis']['stop_after'], 2)
-        with self.assertRaisesRegex(Violation, 'stops after CoreConfig 1 or 2'):
-            f.core_genesis_partial({}, 3)
-
-    def test_finish_sends_coreconfig_3_only(self):
-        f = self.fx_core({3: 'STALE'})
-        out = f.core_genesis_finish({})
-        self.assertEqual([s[2]['version'] for s in self.sent], [3])
-        self.assertEqual(self.sent[0][2]['behavior'], 3)
-        self.assertEqual(out['results'], [[3, 'STALE']])
-
-    def test_a_new_genesis_id_can_be_named(self):
-        f = self.fx_core()
-        f.core_genesis_partial({}, 1, genesis_id=f.genesis_id(2))
-        self.assertEqual(self.sent[0][2]['genesis'], f.genesis_id(2))
 
 
 class ForeignWipeTest(LifecycleBase):
@@ -1980,8 +1874,8 @@ class CutBootMeGenesisTest(LifecycleBase):
         self.assertEqual(f.registry['lives']['1']['me']['genesis_id'], f.genesis_id(1))
         self.assertIn('me_genesis_ns', f.registry['boot']['phases'])
 
-    def test_s16_core_boot_is_unchanged(self):
-        calls, _ = self.boot('s16')
+    def test_a_core_boot_without_a_kind_binds_no_epoch(self):
+        calls, _ = self.boot(None)
         self.assertNotIn('me_genesis', calls)
 
 

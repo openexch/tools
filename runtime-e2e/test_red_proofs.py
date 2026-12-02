@@ -503,12 +503,12 @@ class RefusalRowTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             w = trc.World(d)
             patch = trc.mock.patch.object(release_cut, 'git_blob', w.blob); patch.start(); self.addCleanup(patch.stop)
-            p = w.put('old/oms-app.jar', b'oms-app'); w.pin(p, trc.TAG['core'], 'oms-app.jar')
+            p = w.put('old/oms-app.jar', b'oms-app')
             m = copy.deepcopy(w.m)
             m['artifacts']['oms-app'] = trc.World.entry(p, trc.TAG['core'], 'attested')
 
             def leg(rules):
-                found = release_cut.check(m, rules=rules, old_pins=w.pins)
+                found = release_cut.check(m, rules=rules)
                 named = [t for r, t in found.items if r == 'K5' and 'oms-app' in t]
                 return None if named else refusals.CUT_TEXT
             self.assertIsNone(leg(release_cut.RULES))

@@ -27,7 +27,7 @@ import core_oracle
 import core_scenarios
 import journal_decode
 import order_oracle
-from core_fixture import PROBE_AERON_DIR, READY_AFTER_KILL_S
+from core_fixture import PROBE_AERON_DIR
 from oracle_model import BARRIER_COLLECTIONS, RELEASE_COUNTER_METRICS, RELEASE_KIND, TERMINAL, Model, integer, seq_gaps
 
 A01_USERS = list(range(73001, 73041))         # A7: 256 retained requests per user per 15 min; a01 at 100/s needs >= 29
@@ -635,7 +635,6 @@ A03_PAUSE_S = 2.5                             # fwd1's window pause, below WINDO
 A03_SIGNALS = 'a03-signals'                   # The probe /data dir the fixture writes capacity_closed / capacity_open in
 FWDRING_PAUSE_S = 2.5
 IOC_BURST_FILE = 'ioc-burst'                  # --ioc-burst-on, enabled for fwdring line 12
-A05_USERS = list(range(75001, 75081))         # 80 users for 90 s at 100/s
 A04_LIFE2_USERS = list(range(76001, 76041))   # 40 fresh ids in life 2
 EDK_USERS = list(range(77001, 77081))
 A04_HALT_PHASE_S = 60                         # life-1 tap beyond the story: freeze, regenesis('me'), fence, halt, halt-time funding
@@ -643,23 +642,14 @@ A04_HALT_PHASE_S = 60                         # life-1 tap beyond the story: fre
                                               # (polite stops 0.2-0.3 s),
                                               # then 640 s idle on 420; the default is 60 s, a setting (SETTINGS)
 SETTINGS = {
-    'A05_P999_SLACK_MS': 20,                  # swap p99.9 <= baseline p99.9 + slack; default 20 ms (the replacement's session setup costs 16-28 ms on the 1-CPU ME; raised from 10 on 2026-11-05)
-    'A05_DUP_EDGE_SLACK': 10,                 # the in-flight count at the two counter reads; measured duplicates - dispatches -3..+3
-    'A05_SETTLE_LAG_SLACK': 40,               # [E] trades; measured a lag of 10-36 trades
-    'SWAP_WINDOW_MIN_S': 1.0,                 # measured swap windows of 1.45-1.49 s
-    'SURVIVOR_MAX_GAP_S': 1.0,                # inside a ~1.5 s window a 2 s gap could never show
     'SERVED_MAX_GAP_S': 2.0,                  # cluster_served
     'SAMPLER_PERIOD_S': 1.0,                  # the 1 s sampler
-    'A05_SAMPLER_PERIOD_S': 0.25,             # the swap windows need several rows
-    'READY_AFTER_KILL_S': READY_AFTER_KILL_S,
     'DRIVER_DEATH_BOUND_S': 18,               # Aeron client driver timeout 10 s + 5 s grace + 3 s
     'CNC_TIMEOUT_BOUND_S': 35,                # 30 s cnc wait (TC:73) + 5 s, measured from the engine's own wait start (its
                                               # "Driver mode EXTERNAL: connecting" log line), never from the container spawn
     'A04_HALT_PHASE_S': A04_HALT_PHASE_S,     # the life-1 tap's extra seconds for the halt phase
     'EARLY_RESTART_AFTER_S': 0.8,             # a04-earlyrestart: bridge0 restarted this long after its kill (within 1 s)
     'EARLY_PEER_PAUSE_BUDGET_S': WINDOW_PAUSE_BUDGET_S,   # a04-earlyrestart: bridge1's freeze stays under the session budget
-    'A05_N1_HOLD_S': 5.0,                     # the N = 1 controls hold the single slot down this long before the replacement
-                                              # (a 1.1 s window left the n1 controls within their slack)
     'TICK_SETTLE_S': 1.0,                     # A06: ticks fwd0 offered before SIGKILL commit within this time after the kill
     'ENGINE_SHUTDOWN_TIMEOUT_S': 4.0,         # the engines' ENGINE_SHUTDOWN_TIMEOUT_MS default (cluster-kit EngineLifecycle:49);
                                               # the fixture sets no override. Measured SIGTERM -> 143 in 0.17-0.29 s
@@ -695,15 +685,6 @@ DRILLS.update({
                       'lines': ['halt_local', 'open_refused', 'money_while_halted', 'fenced_forwarders', 'engine_polite_stop']},
     'a04-one-bridge-halt': {'schedule_v4': True, 'faults': 'one_bridge_halt', 'cycles': 1, 'story': _drill_story(60, A01_USERS),
                             'lines': ['cold_restart_skips', 'bridge_never_halted']},
-    'a05-fwd-upgrade': {'schedule_v4': True, 'faults': 'a05', 'swap': 'fwd', 'how': 'stop', 'cycles': 2, 'story': _drill_story(90, A05_USERS),
-                        'lines': ['build_witness', 'no_delay', 'survivor_delivered', 'dup_outcomes']},
-    'a05-fwd-kill': {'schedule_v4': True, 'faults': 'a05', 'swap': 'fwd', 'how': 'kill', 'cycles': 2, 'story': _drill_story(90, A05_USERS),
-                     'lines': ['build_witness', 'no_delay', 'survivor_delivered', 'dup_outcomes', 'ready_after_kill']},
-    'a05-bridge-upgrade': {'schedule_v4': True, 'faults': 'a05', 'swap': 'bridge', 'how': 'stop', 'cycles': 2,
-                           'story': _drill_story(90, A05_USERS), 'lines': ['build_witness', 'settle_no_gap', 'bridge_never_halted']},
-    # A05-keep, one forwarder and one bridge replaced with keep_state=True (the unit restart shape)
-    'a05-keep': {'schedule_v4': True, 'faults': 'a05', 'swap': 'both', 'how': 'stop', 'keep_state': True, 'cycles': 2,
-                 'story': _drill_story(90, A05_USERS), 'lines': ['build_witness', 'no_delay', 'settle_no_gap', 'keep_state']},
     'a06-two-forwarders-ticks': {'schedule_v4': True, 'faults': 'a06', 'cycles': 1, 'story': _drill_story(60, A01_USERS),
                                  'lines': ['tick_conservation', 'tick_stale_positive', 'tick_end_state', 'tick_invalid_zero',
                                            'tick_survivor']},
@@ -713,23 +694,20 @@ DRILLS.update({
     'c13-enginedriverkill': {'schedule_v4': True, 'faults': 'edk', 'cycles': 3, 'story': _drill_story(120, EDK_USERS),
                              'lines': ['driver_death_loud', 'cluster_served']},
 })
-# The ten recorded controls of the drills (edk-cnctimeout has its own boot, run_cnc_timeout; a05-fwd-badproto is
-# dropped)
+# The recorded controls of the drills (edk-cnctimeout has its own boot, run_cnc_timeout)
 CONTROLS.update({
     'a03-cap100k': ('a03-lifetime', {'ledger_capacity': 100_000}, ['capacity_cycle', 'reopen_admits']),
     'a03-nokill': ('a03-lifetime', {'hold': False}, ['release_resent']),
     'a04-noregen': ('a04-regenesis', {'regen': False}, ['open_refused', 'money_while_halted', 'fenced_forwarders']),
     'a04-earlyrestart': ('a04-one-bridge-halt', {'early': True}, ['cold_restart_skips']),
-    'a05-fwd-upgrade-n1': ('a05-fwd-upgrade', {'n1': True}, ['no_delay', 'survivor_delivered', 'dup_outcomes']),
-    'a05-bridge-upgrade-n1': ('a05-bridge-upgrade', {'n1': True}, ['settle_no_gap']),
     'a06-n1': ('a06-two-forwarders-ticks', {}, ['tick_stale_positive', 'tick_survivor']),
     'fwdring-pause15': ('a01-fwdring', {'pause_s': 15}, ['ring_outlived_thaw', 'released_after_thaw']),
     'fwdring-nopause': ('a01-fwdring', {'pause': False}, ['ring_outlived_thaw', 'released_after_thaw']),
     'edk-nokill': ('c13-enginedriverkill', {'kill': False}, ['driver_death_loud', 'cluster_served']),
 })
 REDS.update({
-    'red-a03': {'drill': 'a03-lifetime', 'slots': FORWARDERS, 'artifact': 'forwarder_b'},     # s16-red-a03.json
-    'red-a04': {'drill': 'a04-regenesis', 'slots': BRIDGES, 'artifact': 'bridge_b'},          # s16-red-a04.json, life 1
+    'red-a03': {'drill': 'a03-lifetime', 'slots': FORWARDERS, 'artifact': 'forwarder_b'},     # s17-red-a03
+    'red-a04': {'drill': 'a04-regenesis', 'slots': BRIDGES, 'artifact': 'bridge_b'},          # s17-red-a04, life 1
 })
 
 
@@ -756,21 +734,7 @@ def declared_for(drill, variant, life):
     return {'gate_sequence': GATE_SEQUENCE, 'halt': False, 'order_fault': 0}
 
 
-# ------------------------------------------------------------------ latency table
-
-
-def percentile(values, q):
-    """Nearest rank: the smallest value with at least q of the values at or below it."""
-    ordered = sorted(values)
-    if not ordered:
-        return None
-    rank = max(1, -(-int(round(q * 10000)) * len(ordered) // 10000))
-    return ordered[min(rank, len(ordered)) - 1]
-
-
-def lat_summary(values):
-    return {'count': len(values), 'p50': percentile(values, 0.5), 'p99': percentile(values, 0.99),
-            'p99.9': percentile(values, 0.999), 'max': max(values) if values else None}
+# ------------------------------------------------------------------ latency table (evidence)
 
 
 def latency_table(dispatch_rows, me_journal):
@@ -792,15 +756,6 @@ def latency_table(dispatch_rows, me_journal):
             table.append({'seq': row['seq'], 'id': list(key), 'dispatch_us': row['at_us'], 'first_apply_us': first[key],
                           'ms': (first[key] - row['at_us']) / 1000})
     return table
-
-
-def window_summaries(table, windows):
-    """``windows``: {name: [(lo_ms, hi_ms), ...]} half-open on the dispatch time in epoch ms (the dispatch's epoch
-    microseconds / 1000); a summary per name over the union."""
-    out = {}
-    for name, spans in windows.items():
-        out[name] = lat_summary([r['ms'] for r in table if any(lo <= r['dispatch_us'] / 1000 < hi for lo, hi in spans)])
-    return out
 
 
 # ------------------------------------------------------------------ sampler rows (the 1 s sampler)
@@ -1072,136 +1027,6 @@ def line_bridge_never_halted(w):
 
 def _t0_s(w):
     return w['t0_s'] if 't0_s' in w else w['t0_ms'] / 1000
-
-
-def line_build_witness(w):
-    """Both swaps happened, each witnessed by /health.build: before the swap the slot answers what the swapped-out binary
-    reports, after it what the swapped-in binary reports (core_contracts.health_build_expected: the source sha, or none for
-    the pinned build A, ct 2be3a19, which has no build field), the bytes differ and the swapped-in one is the manifest's build B
-    (``b_source_sha``). The reverse kind (cut -> build A) is judged by the same rule."""
-    swaps = w.get('swaps') or []
-    out = []
-    for s in swaps:
-        old, new = s['replace']['old'], s['replace']['new']
-        out.append({'slot': s['slot'], 'pre_build': s.get('pre_build'), 'build': s['replace'].get('build_health'),
-                    'old_sha256': old['sha256'], 'new_sha256': new['sha256'],
-                    'want_pre_build': core_contracts.health_build_expected(old),
-                    'want_build': core_contracts.health_build_expected(new), 'new_source_sha': new.get('source_sha')})
-    ok = len(out) == 2 and all(o['pre_build'] == o['want_pre_build'] and o['build'] == o['want_build']
-                               and o['pre_build'] != o['build'] and o['old_sha256'] != o['new_sha256']
-                               and o['new_source_sha'] == w['b_source_sha'] for o in out)
-    return _line(ok, {'swaps': out, 'b_source_sha': w.get('b_source_sha')})
-
-
-def _swap_spans_ms(w):
-    t0 = w['t0_ms']
-    return [(t0 + s['start_s'] * 1000, t0 + s['ready_s'] * 1000) for s in w.get('swaps') or []]
-
-
-def line_no_delay(w):
-    """p99.9 over the union of both swap windows <= baseline [10 s, 30 s) p99.9 + A05_P999_SLACK_MS; every window's
-    summary recorded. An empty window is a gap: INCONCLUSIVE."""
-    t0 = w['t0_ms']
-    slack = (w.get('settings') or SETTINGS)['A05_P999_SLACK_MS']
-    spans = _swap_spans_ms(w)
-    windows = {'baseline': [(t0 + 10_000, t0 + 30_000)], 'swap': spans, 'after': [(t0 + 60_000, t0 + 90_000)]}
-    for n, span in enumerate(spans, start=1):
-        windows[f'swap{n}'] = [span]
-    out = window_summaries(w['latency'], windows)
-    if not spans or out['baseline']['count'] == 0 or out['swap']['count'] == 0:
-        return _line(False, {'why': 'a latency window has no row', 'windows': out}, inconclusive=True)
-    ok = out['swap']['p99.9'] <= out['baseline']['p99.9'] + slack
-    return _line(ok, {'rule': 'p99.9(swap) <= p99.9(baseline) + slack', 'slack_ms': slack, 'windows': out})
-
-
-def line_survivor_delivered(w):
-    """During each swap window the ME progress (journal seq on the ME leader) keeps rising with no gap above
-    SURVIVOR_MAX_GAP_S; a window shorter than SWAP_WINDOW_MIN_S is vacuous: INCONCLUSIVE."""
-    s = w.get('settings') or SETTINGS
-    t0 = _t0_s(w)
-    points = series(w['samples'], 'me', PROGRESS)
-    out, vacuous = [], False
-    for swap in w.get('swaps') or []:
-        lo, hi = t0 + swap['start_s'], t0 + swap['ready_s']
-        rises, gap, n = progress(points, lo, hi)
-        if hi - lo < s['SWAP_WINDOW_MIN_S'] or n == 0:
-            vacuous = True
-        out.append({'slot': swap['slot'], 'window_s': round(hi - lo, 3), 'rows': n, 'rises': len(rises), 'max_gap_s': gap})
-    if not out:
-        return _line(False, 'no swap window', inconclusive=True)
-    if vacuous:
-        return _line(False, {'why': 'a swap window is shorter than SWAP_WINDOW_MIN_S or unsampled', 'windows': out},
-                     inconclusive=True)
-    return _line(all(o['rises'] >= 1 and o['max_gap_s'] <= s['SURVIVOR_MAX_GAP_S'] for o in out), out)
-
-
-def line_dup_outcomes(w):
-    """F7: outside the swap windows (baseline [10, 30) s and after [60, 90) s), the ME leader's duplicate counter delta ==
-    (N - 1) x the tapped command dispatches (RELEASE_ID excluded: releases are not duplicate-suppressed, cost.log), within
-    A05_DUP_EDGE_SLACK. N is the drill's design (2); the N = 1 control must FAIL it.
-
-    Both sides cover the same span: the counter is read by the sampler rows at or before each window edge, so the
-    dispatches are counted between those two rows' read times, never over the nominal window. The sampler phase drifts
-    (one row landed 2 ms before the lower edge and the next 251 ms before the upper one): over the nominal window the
-    counter covered 0.25 s less than the tap, 25 dispatches at 100/s, while the slack only absorbs the in-flight
-    commands at a read."""
-    s = w.get('settings') or SETTINGS
-    t0 = _t0_s(w)
-    points = series(w['samples'], 'me', 'match_durable_duplicates_suppressed_total')
-    out = {}
-    for name, (a, b) in (('baseline', (10, 30)), ('after', (60, 90))):
-        lo, hi = t0 + a, t0 + b
-        first, last = point_at_or_before(points, lo), point_at_or_before(points, hi)
-        if first is None or last is None:
-            out[name] = {'duplicates': None, 'dispatches': None, 'expected': None}
-            continue
-        dispatched = sum(1 for r in w['tap_dispatch'] if r.get('kind') != RELEASE_KIND and r.get('at_us') is not None
-                         and first[0] * 1_000_000 <= r['at_us'] < last[0] * 1_000_000)
-        out[name] = {'duplicates': last[1] - first[1], 'dispatches': dispatched, 'expected': (w.get('n', 2) - 1) * dispatched,
-                     'span_s': [round(first[0] - t0, 3), round(last[0] - t0, 3)]}
-    if any(v['duplicates'] is None for v in out.values()):     # no sampler row at a window edge
-        return _line(False, {'why': 'a dup window edge has no sampler row', 'windows': out}, inconclusive=True)
-    ok = all(v['dispatches'] > 0 and abs(v['duplicates'] - v['expected']) <= s['A05_DUP_EDGE_SLACK'] for v in out.values())
-    return _line(ok, {'windows': out, 'slack': s['A05_DUP_EDGE_SLACK']})
-
-
-def line_keep_state(w):
-    """A05-keep (row 47): both swaps (one forwarder, one bridge) replaced the binary with the slot's state dir in place."""
-    out = [{'slot': s['slot'], 'keep_state': s['replace'].get('keep_state'), 'state_dir': s['replace'].get('state_dir')}
-           for s in w.get('swaps') or []]
-    ok = len(out) == 2 and {o['slot'][:3] for o in out} == {'fwd', 'bri'} and all(o['keep_state'] and o['state_dir'] for o in out)
-    return _line(ok, out)
-
-
-def line_ready_after_kill(w):
-    bound = (w.get('settings') or SETTINGS)['READY_AFTER_KILL_S']
-    out = [{'slot': s['slot'], 'kind': s['kind'], 'ready_after_kill_s': s['replace'].get('ready_after_kill_s'),
-            'f7_rejected': s['replace'].get('f7_rejected')} for s in w.get('swaps') or []]
-    ok = len(out) == 2 and all(o['kind'] == 'kill' and o['ready_after_kill_s'] is not None and o['ready_after_kill_s'] <= bound
-                               for o in out)
-    return _line(ok, {'swaps': out, 'bound_s': bound})
-
-
-def line_settle_no_gap(w):
-    """A05 bridges: settle lag = ME leader match_trades_total - core core_last_applied_trade_id per sample; each swap
-    window's max lag <= the baseline [10, 30) max + A05_SETTLE_LAG_SLACK trades (a count: the projection has no clock)."""
-    s = w.get('settings') or SETTINGS
-    t0 = _t0_s(w)
-    lag = []
-    for row in w.get('samples') or []:
-        me, ae = s_value(row, 'me', 'match_trades_total'), s_value(row, 'ae', 'core_last_applied_trade_id')
-        if me is not None and ae is not None:
-            lag.append(((row['t0'] + row['t1']) / 2, me - ae))
-
-    def peak(lo, hi, closed=True):
-        values = [v for t, v in lag if lo <= t and (t <= hi if closed else t < hi)]
-        return max(values) if values else None
-    base = peak(t0 + 10, t0 + 30, closed=False)
-    out = [{'slot': sw['slot'], 'max_lag': peak(t0 + sw['start_s'], t0 + sw['ready_s'])} for sw in w.get('swaps') or []]
-    if base is None or not out or any(o['max_lag'] is None for o in out):
-        return _line(False, {'why': 'a lag window has no sample', 'baseline_max': base, 'swaps': out}, inconclusive=True)
-    return _line(all(o['max_lag'] <= base + s['A05_SETTLE_LAG_SLACK'] for o in out),
-                 {'baseline_max': base, 'swaps': out, 'slack': s['A05_SETTLE_LAG_SLACK']})
 
 
 TICK_CORE = ['core_ticks_applied_total', 'core_ticks_stale_total', 'core_ticks_invalid_total',
@@ -1621,9 +1446,9 @@ class ScheduleDrills:
 
     def faults_a03(self):
         """Phase 1 on the no-release build (the ME ledger fills, the gate closes at 0.8 c); at the story's fill_ended:
-        pause fwd1 2.5 s, kill fwd0 inside the pause, replace fwd0 with build A (after_kill), thaw fwd1, stop fwd1 and
-        replace it with build A: the drain and the reopen run on real code. RED-A03 keeps the no-release build (the kill
-        is healed by a restart of the same container). Control a03-nokill (hold false): both slots are swapped to build A
+        pause fwd1 2.5 s, kill fwd0 inside the pause, replace fwd0 with the cut's forwarder (after_kill), thaw fwd1, stop fwd1
+        and replace it with the cut's forwarder: the drain and the reopen run on real code. RED-A03 keeps the no-release build (the kill
+        is healed by a restart of the same container). Control a03-nokill (hold false): both slots are swapped to the cut's forwarder
         before the fill, so releases relay live; the same swap point is recorded and nothing is killed or paused."""
         f, red = self.f, self.red == 'red-a03'
         hold = self.variant.get('hold', True)
@@ -1663,9 +1488,8 @@ class ScheduleDrills:
         self.a03_hold = dict(hold_w, kill_in_closed_window=in_window, restarted=True,
                              pause_s=round((thawed - pause['opened_ns']) / 1e9, 3))
 
-    def swap(self, slot, artifact, how='stop', record=None, hold_s=0.0, keep_state=False):
-        """stop (polite, exit 0) or kill, then replace_slot; one ledger row healed by the replacement's /ready.
-        ``hold_s``: the slot stays down that long before the replacement (the N = 1 controls, A05_N1_HOLD_S)."""
+    def swap(self, slot, artifact, how='stop', record=None):
+        """stop (polite, exit 0) or kill, then replace_slot; one ledger row healed by the replacement's /ready."""
         f = self.f
         start = time.time()
         if how == 'kill':
@@ -1673,12 +1497,8 @@ class ScheduleDrills:
         else:
             stop = f.stop(slot)
             row = self.ledger.open('stop', slot, stop)
-        if hold_s:
-            self.sleep(hold_s)
-            row['witness']['held_s'] = hold_s
         f.readiness_override.pop(slot, None)
-        rep = (f.replace_slot(slot, artifact, after_kill=how == 'kill', keep_state=True) if keep_state
-               else f.replace_slot(slot, artifact, after_kill=how == 'kill'))
+        rep = f.replace_slot(slot, artifact, after_kill=how == 'kill')
         ready = time.time()
         self.ledger.heal(row, 'replace', rep)
         if record is not None:
@@ -1740,45 +1560,6 @@ class ScheduleDrills:
                      'health_first': {k: first.get(k) for k in ('cursor', 'expected', 'last', 'state')},
                      'health_after': {k: health.get(k) for k in ('cursor', 'expected', 'last', 'state')},
                      'early': early, 'peer_paused_s': peer_pause_s}
-
-    # ---------------------------------------------------------------- A05 (9)
-
-    def faults_a05(self):
-        """t=30 slot 0, t=50 slot 1: stop (exit 0) or kill, replace_slot with build B, /ready. Control *-n1: slot 1 is
-        stopped at t=25 and never replaced (the ledger records it as the control's switch, not a fault)."""
-        f = self.f
-        kind, how = self.spec['swap'], self.spec['how']
-        if kind == 'both':           # A05-keep: t=30 fwd0, t=50 bridge0, each on build B with its state kept
-            self.swaps = []
-            for slot, artifact, t in (('fwd0', 'forwarder_b', 30), ('bridge0', 'bridge_b', 50)):
-                self.at(t)
-                pre = self.health_of(slot)[1].get('build')
-                record = []
-                self.swap(slot, artifact, how=how, record=record, keep_state=True)
-                record[0]['pre_build'] = pre
-                self.swaps += record
-            return
-        slots, artifact = (FORWARDERS, 'forwarder_b') if kind == 'fwd' else (BRIDGES, 'bridge_b')
-        self.swaps = []
-        if self.variant.get('n1'):
-            self.at(25)
-            witness = f.stop(slots[1])
-            self.ledger.skip('stop', slots[1], f'control {self.variant.get("control")}: the survivor is removed',
-                             witness=witness)
-            self.removed.add(slots[1])
-        # a05-fwd-upgrade-n1: with no survivor the single slot is held down A05_N1_HOLD_S, so the gap the
-        # control must show (settle lag, ME progress) is well beyond the lines' slack (measured: 1.1 s windows, lag 51 vs 45,
-        # progress gap 0.76 s < 1.0 s)
-        hold = SETTINGS['A05_N1_HOLD_S'] if self.variant.get('n1') else 0.0
-        for slot, t in zip(slots, (30, 50)):
-            if slot in self.removed:
-                continue
-            self.at(t)
-            pre = self.health_of(slot)[1].get('build')
-            record = []
-            self.swap(slot, artifact, how=how, record=record, hold_s=hold)
-            record[0]['pre_build'] = pre
-            self.swaps += record
 
     # ---------------------------------------------------------------- A06 two forwarders ticks
 
@@ -1857,7 +1638,7 @@ class ScheduleDrills:
     def faults_edk(self):
         f = self.f
         if f.engine_driver() != 'external':
-            raise Inconclusive('enginedriverkill needs engine_driver external (s16-ext.json)')
+            raise Inconclusive('enginedriverkill needs engine_driver external (s17-ext)')
         self.kills, self.election = [], None
         self.at(15)
         leader = f.leader('ae')
@@ -1959,8 +1740,8 @@ class ScheduleDrills:
         return result
 
     def start_sampler(self, bridges=None):
-        period = SETTINGS['A05_SAMPLER_PERIOD_S'] if self.spec['faults'] == 'a05' else SETTINGS['SAMPLER_PERIOD_S']
-        bridges = self.spec['faults'] in ('a05', 'one_bridge_halt', 'a04') if bridges is None else bridges
+        period = SETTINGS['SAMPLER_PERIOD_S']
+        bridges = self.spec['faults'] in ('one_bridge_halt', 'a04') if bridges is None else bridges
         on_tick = None
         if self.spec['faults'] == 'a03':
             signals = self.f.root / 'state' / 'probe' / A03_SIGNALS
@@ -1980,14 +1761,13 @@ class ScheduleDrills:
     def schedule_witness(self, sample, story):
         f = self.f
         terminals = {e['order'] for e in sample['core_events'] if e.get('status') in TERMINAL}
-        b = f.m['artifacts'].get('forwarder_b' if self.spec.get('swap') == 'fwd' else 'bridge_b') or {}
         t0_ms = self.t0 // 10**6
         w = {'capacity': (self.variant.get('ledger_capacity') or self.spec.get('ledger_capacity') or 100_000),
              'samples': getattr(self, 'samples', []), 'admission': sample['admission'], 'tap_dispatch': sample['dispatch_tap'],
              'me_journal': sample['me_journal'], 'order_terminals': len(terminals), 'hold': getattr(self, 'a03_hold', None),
              'a03': (story.get('summary') or {}).get('a03'), 'swaps': getattr(self, 'swaps', []), 't0_ms': t0_ms,
              't0_s': self.t0 / 1e9, 'latency': latency_table(sample['dispatch_tap'], sample['me_journal']),
-             'settings': dict(SETTINGS), 'b_source_sha': b.get('source_sha'), 'n': 2, 'cold': getattr(self, 'cold', None),
+             'settings': dict(SETTINGS), 'cold': getattr(self, 'cold', None),
              'forwarders': [s for s in FORWARDERS if (f.slots.get(s) or {}).get('state') == 'STARTED'],
              'ae_leaders': getattr(self, 'ae_leaders', []) + [leader_of(self.snaps.get('after'), 'ae')],
              'book': getattr(self, 'book', None), 'kill_window': getattr(self, 'kill_window', None),
@@ -3474,7 +3254,7 @@ def cnc_exit_timing(f, cid, state):
 
 
 def run_cnc_timeout(fixture, out_dir):
-    """Control edk-cnctimeout (cnc_timeout_loud; only on s16-ctl-edk-cnctimeout.json with ENGINE_DRIVER_SKIP=1):
+    """Control edk-cnctimeout (cnc_timeout_loud; only on s17-ctl-edk-cnctimeout with ENGINE_DRIVER_SKIP=1):
     its own boot, since start() waits /ready on all six members. ae0 and me0 start java with no driver; each must exit
     non-zero within CNC_TIMEOUT_BOUND_S with no /ready 200 in between (judged on a build with the polite-stop fix)."""
     f = fixture

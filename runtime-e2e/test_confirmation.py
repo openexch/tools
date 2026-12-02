@@ -14,10 +14,10 @@ HERE = Path(__file__).parent
 PLAN = json.loads((HERE / 'confirmation-cut.json').read_text())
 NIGHTS = ('nightly-cut-embedded.json', 'nightly-cut-external.json')
 # the failover entries that ran embedded engines only before their external legs
+# The failover drills with an external-engine leg (the three A05 upgrade drills are retired with the clean genesis)
 FOURTEEN = ('core-drill-lostack', 'core-drill-coreleader', 'core-drill-meleader', 'core-drill-partition', 'core-drill-fwdpause',
-            'core-drill-driverkill', 'core-drill-lifecycle-faults', 'core-drill-a04-one-bridge-halt', 'core-drill-a05-fwd-kill',
-            'core-drill-a05-bridge-upgrade', 'core-drill-a06-two-forwarders-ticks', 'core-drill-a01-fwdring',
-            'core-drill-a05-keep', 'core-boots-10')
+            'core-drill-driverkill', 'core-drill-lifecycle-faults', 'core-drill-a04-one-bridge-halt',
+            'core-drill-a06-two-forwarders-ticks', 'core-drill-a01-fwdring', 'core-boots-10')
 
 
 def entry(plan, eid):
@@ -56,6 +56,16 @@ class PlanTest(unittest.TestCase):
         entry(plan, 'core-drill-a04-regenesis')['cite'] = ' '
         self.assertEqual(confirmation.check_plan(plan), ['single-mode entry without a reason: core-drill-a04-regenesis'])
 
+    def test_the_retired_cases_are_out_of_the_plan(self):
+        ids = {e['id'] for e in PLAN['entries']}
+        kinds = {leg['kind'] for e in PLAN['entries'] for leg in e['legs'] if 'kind' in leg}
+        self.assertFalse({i for i in ids if i.startswith(('core-xver-', 'core-rollback-', 'core-drill-a05-'))})
+        self.assertFalse({'core-act-toolkill', 'core-act-toolkill-2'} & ids)
+        self.assertFalse({k for k in kinds if k.startswith(('s17-a05', 's17-xver', 's17-rollback'))})
+        self.assertNotIn('RC2-A05', PLAN['rows'])
+        self.assertEqual(sorted(PLAN['rows']['RC2-X']), ['core-act-fwdfirst', 'core-act-latemember', 'core-act-leaderkill',
+                                                         'core-act-nobridge'])
+
     def test_a_row_without_entries_is_refused(self):
         plan = copy.deepcopy(PLAN)
         plan['entries'] = [e for e in plan['entries'] if e['id'] != 'core-history-loss']
@@ -64,13 +74,10 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(confirmation.check_plan(plan), ['confirmation plan does not cover M16'])
 
     def test_the_new_kinds(self):
-        self.assertEqual(mk_manifests.CUT_KINDS['s17-a05-ext'][:2], ('external', 'external'))
-        self.assertEqual(mk_manifests.CUT_KINDS['s17-a05-keep-ext'][:2], ('external', 'external'))
         self.assertEqual(mk_manifests.CUT_KINDS['s17-a03-ext'][:2], ('external', 'external'))
         self.assertEqual(mk_manifests.CUT_KINDS['s17-act-embedded'][:2], ('external', 'embedded'))
         self.assertIn('s17-a03-ext', core_contracts.A03_KINDS)
-        for new, base in (('s17-a05-ext', 's17-a05'), ('s17-a05-keep-ext', 's17-a05-keep'), ('s17-a03-ext', 's17-a03'),
-                          ('s17-act-embedded', 's17-act')):
+        for new, base in (('s17-a03-ext', 's17-a03'), ('s17-act-embedded', 's17-act')):
             self.assertEqual(mk_manifests.CUT_KINDS[new][2:], mk_manifests.CUT_KINDS[base][2:], new)
 
 
@@ -236,7 +243,7 @@ class JudgeTest(unittest.TestCase):
         man = Path(tmp.name) / 'm.json'; man.write_text('{}')
         runs = runs_for(self.plan)
         runs[0]['manifest'] = str(man)
-        text = 'K4 ae: sha256 ab is not an artifact of cut c-1 and not pinned in the old-artifact pins'
+        text = 'K4 ae: sha256 ab is not an artifact of cut c-1'
         s = self.judge(runs, check=lambda m, k: [text])
         self.assertEqual(s['findings'], ['core-drill-lostack on s17: ' + text])
 

@@ -44,7 +44,7 @@ CLASSES = ('both', 'one-mode')
 # The rows a confirmation of a core cut covers: the plan rows of RC1 to RC4 served by fixture entries, the cutover rows of
 # the smoke, the red proofs, the observation drill and the market-data drills, the kept cross-version and activation cases,
 # and the console's rollout gate
-REQUIRED_ROWS = ('RC1', 'RC2-A01', 'RC2-A02', 'RC2-A03', 'RC2-A04', 'RC2-A05', 'RC2-A06', 'RC2-X', 'RCS', 'RC3', 'RC4',
+REQUIRED_ROWS = ('RC1', 'RC2-A01', 'RC2-A02', 'RC2-A03', 'RC2-A04', 'RC2-A06', 'RC2-X', 'RCS', 'RC3', 'RC4',
                  '1.1', '1.2', '1.3', '1.4', '1.5', '1.6', '2.1', '2.3', '2.4', '3.2', 'M3', 'M4', 'M5', 'M6', 'M9', 'M16',
                  'console-roll-gate')
 
@@ -158,18 +158,16 @@ def load_explanations(path):
 MAX_RUNS = 3    # the first run and two re-runs
 
 
-def judge(plan, runs, cut_path, old_pins=None, check=None, explanations=None, accepted=None):
+def judge(plan, runs, cut_path, check=None, explanations=None, accepted=None):
     """The summary of a confirmation: status, findings, accepted deviations, the mode table and every leg's runs."""
     findings = check_plan(plan)
     explanations, accepted = dict(explanations or {}), dict(accepted or {})
     cut = json.loads(Path(cut_path).read_text())
     if check is None:
-        import mk_manifests
         import release_cut
-        pins = release_cut.load_old_pins(release_cut.old_pins_path()) if old_pins is None else old_pins
 
         def check(manifest, kind):
-            return [item for item in release_cut.check(manifest, cut, mk_manifests.cut_class(kind), old_pins=pins).items]
+            return [item for item in release_cut.check(manifest, cut, 'rig').items]
     by_leg = {}
     for run in runs:
         by_leg.setdefault(leg_key(run.get('kind'), run.get('scenario'), run.get('settings')), []).append(run)

@@ -43,7 +43,7 @@ Copy the program entries from the probe directory's `probe-manifest.json` into t
 
 Helper tools (each prints its own usage):
 
-- `mk_manifests.py <kind> <tag>`: builds a core manifest of a named kind; every manifest of one kind differs only in `run_id` and `state_root`.
+- `mk_manifests.py <kind> <tag> --cut <cut>`: derives a core manifest of a named kind from the cut; every manifest of one kind differs only in `run_id` and `state_root`.
 - `release_cut.py check | audit | precheck | activation-record | genesis-ids | record-builds`: checks a release cut manifest and derived fixture manifests against the artifact rules (pinned sha256, clean source commit, no test builds in product kinds, matching schema identities), audits a live state root, and writes activation records. Cut manifests are `rc2-cut/2` (repo key `core`); `rc2-cut/1` (repo key `assets`) is still read as written. A cut manifest checked by itself is also refused (K12) unless `sbe-schema-ids.txt` is byte-identical at the pinned commit of every repo that carries it (core, match, cluster-tools, gateway, tools); the refusal names the repos of each distinct copy.
 - `oracle_samples.py <new dir>`: writes clean synthetic oracle samples.
 - `nightly.py`: the nightly runner (see below).
@@ -59,7 +59,7 @@ Core topology:
 - `core-boots-N`: N fresh boots (1 to 20).
 - `core-drill-<name>`: fault drills such as `lostack`, `coreleader`, `meleader`, `fwdrestart`, `partition`, `fwdpause`, `driverkill`, `lifecycle`, `lifecycle-faults`. `core-control-<name>` are non-vacuity controls and `core-red-<name>` run known-bad builds that must fail. The full list is the `DRILLS`, `CONTROLS` and `REDS` tables in `core_drills.py`.
 - `core-drill-<name>` on the replica kinds: the shadow replica and peer-loss drills (see "Shadow replica" below).
-- `core-xver-*`, `core-act-*`, `core-rollback-*`: cross-version, activation and rollback cases against v0.5.0-beta state (`xver.py`, `legacy_tag.py`; the case table is in the `xver.py` docstring).
+- `core-act-*`: the activation cases at the current wire (`activation.py`; the case table is in its docstring). The cross-version, rollback and A05 upgrade cases, the X-A2 partial genesis and the base (s16) kinds on older pinned builds are retired with the clean genesis; backward compatibility comes back as a designed upgrade suite after v1.0.0.
 
 v0.5 topology: `critical-path-smoke`, `harness-negative-controls`, `false-ready`, `false-ready-ae`, `pruner-exception`, `offline-purge-rejoin`, `baseline-fault-reproduction`, `readiness-me`, `readiness-ae`, `readiness-lag-election-idle`, `log-channel-me`, `log-channel-ae`, `journal-oms-restart`, `oms-recovery-admission`, `oms-durable-request-id`, `execution-projector-replay-crash`, `oms-hold-release-authority`, `benchmark-preflight`, `benchmark-normal`, `benchmark-n-minus-one`. Fault scenarios need the pinned `java/FixtureProbe.java` helper and benchmark scenarios the pinned `java/BenchmarkProbe.java`, recorded in the manifest's `test_helper` and `benchmark_helper`.
 
@@ -272,12 +272,11 @@ Paths are settings, never machine defaults. A night reads them from the environm
 | Variable | Used by | What it points at |
 |---|---|---|
 | `NIGHTLY_LOCK`, `NIGHTLY_CUT`, `NIGHTLY_CT_REPO` | `nightly.py` | heavy-job lock file, release cut manifest, cluster-tools checkout (falls back to `CUT_CT_REPO`) |
-| `CUT_TOOLS_REPO`, `CUT_CT_REPO`, `CUT_OLD_PINS` | `release_cut.py` | tools and cluster-tools checkouts, previous pin set |
+| `CUT_TOOLS_REPO`, `CUT_CT_REPO` | `release_cut.py` | tools and cluster-tools checkouts |
 | `CUT_CORE_REPO`, `CUT_MATCH_REPO`, `CUT_GATEWAY_REPO` | `release_cut.py` | core, match and gateway checkouts, read for the schema id registry when a cut manifest is checked (K12) |
-| `MK_RUNS`, `MK_BIN_A`, `MK_BUILD_B`, `MK_NC_DIR`, `MK_CUT_NC_DIR`, `MK_DRIVER_PROPERTIES`, `MK_AE_JAR`, `MK_ME_JAR`, `MK_PROJECTOR_JAR`, `MK_PROBE_MANIFEST`, `MK_NETFILTER_HELPER`, `MK_GATEWAY_NC`, `MK_GATEWAY_NC_NO_CANCEL_REOFFER_RULE`, `MK_GATEWAY_NC_NO_ASSET_CHECK`, `MK_MARKETDATA`, `MK_MARKETDATA_<NAME>` | `mk_manifests.py` | run directory, C++ binaries and build trees, negative-control builds, external driver properties, engine and probe artifacts |
+| `MK_RUNS`, `MK_CUT_NC_DIR`, `MK_DRIVER_PROPERTIES`, `MK_PROBE_MANIFEST`, `MK_NETFILTER_HELPER`, `MK_GATEWAY_NC`, `MK_GATEWAY_NC_NO_CANCEL_REOFFER_RULE`, `MK_GATEWAY_NC_NO_ASSET_CHECK`, `MK_MARKETDATA`, `MK_MARKETDATA_<NAME>` | `mk_manifests.py` | run directory, C++ binaries and build trees, negative-control builds, external driver properties, engine and probe artifacts |
 | `CORE_PROBE_CORE_JAR` | `test_story.py` | the core jar the story tests compile and run against (unset: they skip) |
-| `LEGACY_TEMPLATE`, `LEGACY_JARS` | `legacy_tag.py` | v0.5.0-beta manifest template and jars |
-| `XVER_LEGACY_RUNS`, `XVER_SEEDS`, `XVER_CUT` | `xver.py` | cross-version run inputs |
+| `ACT_CUT` | `activation.py` | the cut manifest an activation run's manifest was derived from |
 
 Each module's docstring lists the exact meaning of its variables.
 

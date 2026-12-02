@@ -255,14 +255,14 @@ class KindsTest(unittest.TestCase):
                 self.assertEqual(entry['defines'], spec['marketdata_defines'])
                 self.assertIsNone(m['artifacts']['marketdata'])
                 self.assertEqual(m['slot_artifacts']['md0'], 'marketdata_nc')
-                self.assertEqual(release_cut.check(m, builder.world.m, 'rig', old_pins=builder.world.pins).items, [])
-                refused = release_cut.check(m, builder.world.m, 'product', old_pins=builder.world.pins).items
+                self.assertEqual(release_cut.check(m, builder.world.m, 'rig').items, [])
+                refused = release_cut.check(m, builder.world.m, 'product').items
                 self.assertTrue(any(r == 'K3' for r, _ in refused), refused)
         # a test build whose tree carries another define is refused
         _, m = builder.built('cps-mdnc-epoch')
         tree = Path(m['artifacts']['marketdata_nc']['path']).parent.parent
         (tree / 'CMakeCache.txt').write_text('CMAKE_CXX_FLAGS:STRING=-DMD_NC_NO_EPOCH_CHECK -DMD_NC_COMMIT_SPLIT\n')
-        found = release_cut.check(m, builder.world.m, 'rig', old_pins=builder.world.pins).items
+        found = release_cut.check(m, builder.world.m, 'rig').items
         self.assertTrue(any('is not the defines' in t for _, t in found), found)
         # and one of another gateway commit
         other = tree / 'bin/oe-marketdata'
@@ -270,7 +270,7 @@ class KindsTest(unittest.TestCase):
         bad = copy.deepcopy(m)
         import hashlib
         bad['artifacts']['marketdata_nc']['sha256'] = hashlib.sha256(other.read_bytes()).hexdigest()
-        found = release_cut.check(bad, builder.world.m, 'rig', old_pins=builder.world.pins).items
+        found = release_cut.check(bad, builder.world.m, 'rig').items
         self.assertTrue(any('is not a build of the cut\'s gateway' in t for _, t in found), found)
 
     def test_a_test_build_needs_its_defines(self):

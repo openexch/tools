@@ -52,7 +52,7 @@ class SettingsTest(unittest.TestCase):
         self.assertIn('users', str(caught.exception))
 
     def test_the_replica_users_are_their_own_range(self):
-        others = set(core_drills.A01_USERS) | set(core_drills.A02_USERS) | set(core_drills.A05_USERS) \
+        others = set(core_drills.A01_USERS) | set(core_drills.A02_USERS) \
             | set(core_drills.A04_LIFE2_USERS) | set(core_drills.EDK_USERS)
         self.assertFalse(set(core_drills.REPLICA_USERS) & others)
         self.assertGreaterEqual(len(core_drills.REPLICA_USERS) * rd.STORY_CAP, 100 * 1.2 * 120)

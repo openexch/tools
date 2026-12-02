@@ -401,21 +401,21 @@ class GatewayCutTest(unittest.TestCase):
         self.assertNotIn('gateway', release_cut.repos_of('rc2-cut/2'))
         self.assertLessEqual({'oe-gateway', 'oe-stream'}, set(release_cut.product('rc2-cut/3')))
         self.assertNotIn('oe-gateway', release_cut.product('rc2-cut/2'))
-        self.assertEqual(release_cut.check(self.w.m, old_pins=self.w.pins).items, [])
+        self.assertEqual(release_cut.check(self.w.m).items, [])
 
     def test_a_gateway_binary_of_another_commit_or_without_the_money_schema_is_refused(self):
         entry = self.w.m['artifacts']['oe-gateway']
         Path(entry['path']).chmod(0o644)
         Path(entry['path']).write_bytes(b'ELF oe-gateway ' + b'0' * 40 + b' ' + self.w.m['schemas']['money'].encode())
         m = copy.deepcopy(self.w.m); m['artifacts']['oe-gateway']['sha256'] = hashlib.sha256(Path(entry['path']).read_bytes()).hexdigest()
-        rules = {r for r, _ in release_cut.check(m, old_pins=self.w.pins).items}
+        rules = {r for r, _ in release_cut.check(m).items}
         self.assertIn('K4', rules)
         m2 = copy.deepcopy(self.w.m); m2['repos'].pop('gateway')
-        self.assertTrue(any('repos' in t and 'gateway' in t for _, t in release_cut.check(m2, old_pins=self.w.pins).items))
+        self.assertTrue(any('repos' in t and 'gateway' in t for _, t in release_cut.check(m2).items))
 
     def fixture(self, cls, **extra):
         m = {'artifacts': extra, 'harness_commit': self.w.m['harness_commit'], 'harness_dirty': False}
-        return release_cut.check_fixture(m, self.w.m, cls, old_pins=self.w.pins)
+        return release_cut.check_fixture(m, self.w.m, cls)
 
     def nc_entry(self, flags='-DGW_NC_FRESH_KEY', defines=('GW_NC_FRESH_KEY',), body=None):
         build = self.root / ('gw-nc-' + hashlib.sha256(flags.encode()).hexdigest()[:8]); (build / 'bin').mkdir(parents=True, exist_ok=True)
@@ -463,7 +463,7 @@ class GatewayCutTest(unittest.TestCase):
             self.assertTrue(any(r == 'K4' and 'the shim is not' in t for r, t in found.items))
             m = {'artifacts': {'gateway_stub': entry}, 'harness_commit': self.w.m['harness_commit'], 'harness_dirty': False,
                  'harness_drift': {'reason': 'dry run'}}
-            found = release_cut.check_fixture(m, self.w.m, 'rig', old_pins=self.w.pins)
+            found = release_cut.check_fixture(m, self.w.m, 'rig')
             self.assertEqual(found.items, [])
             self.assertTrue(any('the shim is not' in t for t in found.waived))
 
@@ -754,10 +754,9 @@ class GatewayKindBuilderTest(unittest.TestCase):
     def test_a_cut_without_the_gateway_is_refused(self):
         import test_release_cut
         old = test_release_cut.World(self.root / 'old-cut', 'rc2-cut/2')
-        old.pins.update(self.world.pins)
         path = self.root / 'rc2-cut-2.json'; path.write_text(json.dumps(old.m))
         with self.assertRaisesRegex(Violation, 'the cut must be ' + release_cut.SCHEMA):
-            test_mk_manifests.mk_manifests.build_from_cut('gw', 'r1', path, self.cfg, old_pins=old.pins)
+            test_mk_manifests.mk_manifests.build_from_cut('gw', 'r1', path, self.cfg)
 
 
 class RunnerGatewayDispatchTest(unittest.TestCase):

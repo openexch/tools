@@ -18,6 +18,7 @@ import sys
 import time
 import traceback
 
+import activation
 from contracts import Inconclusive, Violation, check_result, validate_manifest
 from fixture import Fixture
 from scenarios import critical_path_smoke
@@ -172,11 +173,9 @@ def main():
             fixture = CoreFixture(args.manifest, drill=True)
             result['state_root'] = str(fixture.root)
             result.update(core_drills.scenario(fixture, args.scenario, args.output))
-        elif args.scenario.startswith(('core-xver-', 'core-act-', 'core-rollback-')):
-            # cross-version (new side), activation and rollback; each scenario owns and closes
-            # its fixtures (the X runs boot members one by one, seed them, and X-R runs two legacy fixtures around the cut)
-            import xver
-            result.update(xver.scenario(args.manifest, args.scenario, args.output))
+        elif args.scenario.startswith(activation.PREFIX):
+            # the activation cases at the current wire; each scenario owns and closes its fixture (members booted one by one)
+            result.update(activation.scenario(args.manifest, args.scenario, args.output))
         elif args.scenario == 'harness-negative-controls':
             from negative_controls import run
             result.update(run(args.output, manifest, args.manifest))

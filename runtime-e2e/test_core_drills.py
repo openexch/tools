@@ -1172,8 +1172,7 @@ class DeclaredBaseKindTest(unittest.TestCase):
                          (g + [['SUSPENDED', 'BRIDGE_HALT']], True, 1))
         life2 = cd.declared_for('a04-regenesis', {}, 2)
         self.assertEqual((life2['gate_sequence'], life2['halt'], life2['order_fault']), (g, False, 0))
-        for name in ('a04-one-bridge-halt', 'a05-fwd-upgrade', 'a05-fwd-kill', 'a05-bridge-upgrade',
-                     'a06-two-forwarders-ticks', 'a01-fwdring', 'c13-enginedriverkill'):
+        for name in ('a04-one-bridge-halt', 'a06-two-forwarders-ticks', 'a01-fwdring', 'c13-enginedriverkill'):
             self.assertEqual(cd.declared_for(name, {}, 1), {'gate_sequence': g, 'halt': False, 'order_fault': 0}, name)
         # the controls that switch the close / the halt off declare the two-step sequence, so the oracles can PASS
         self.assertEqual(cd.declared_for('a03-lifetime', {'ledger_capacity': 100_000}, 1)['gate_sequence'], g)
@@ -1214,32 +1213,6 @@ class LatencyTest(unittest.TestCase):
         table = cd.latency_table(tap, self.journal())
         self.assertEqual(table, [{'seq': 1, 'id': [1, 0], 'dispatch_us': 1_001_000, 'first_apply_us': 1_005_000, 'ms': 4},
                                  {'seq': 2, 'id': [2, 0], 'dispatch_us': 1_002_000, 'first_apply_us': 1_012_500, 'ms': 10.5}])
-
-    def test_window_summaries_and_nearest_rank_percentiles(self):
-        table = [{'dispatch_us': (1000 + i) * 1000, 'ms': i % 10} for i in range(1000)]
-        out = cd.window_summaries(table, {'all': [(1000, 2000)], 'none': [(5000, 6000)], 'two': [(1000, 1010), (1990, 2000)]})
-        self.assertEqual(out['all'], {'count': 1000, 'p50': 4, 'p99': 9, 'p99.9': 9, 'max': 9})
-        self.assertEqual(out['none']['count'], 0)
-        self.assertEqual(out['two']['count'], 20)
-
-    def w(self, base_ms, swap_ms, windows_s=((30.0, 31.6), (50.0, 51.5))):
-        t0 = 1_000_000
-        table = [{'dispatch_us': (t0 + 10_000 + i * 10) * 1000, 'ms': base_ms[i % len(base_ms)]} for i in range(2000)]
-        swaps = []
-        for n, (a, b) in enumerate(windows_s):
-            table += [{'dispatch_us': (t0 + int(a * 1000) + i * 10) * 1000, 'ms': swap_ms[i % len(swap_ms)]}
-                      for i in range(int((b - a) * 100))]
-            swaps.append({'slot': f'fwd{n}', 'start_s': a, 'ready_s': b})
-        return {'latency': table, 't0_ms': t0, 'swaps': swaps, 'settings': dict(cd.SETTINGS)}
-
-    def test_no_delay_rule_a_and_its_n1_control(self):
-        ok = cd.line_no_delay(self.w([3, 4, 12, 55], [3, 5, 14, 18]))
-        self.assertTrue(ok['holds'], ok)
-        slow = cd.line_no_delay(self.w([3, 4, 12, 55], [3, 400, 900, 1500]))     # a05-fwd-upgrade-n1: no survivor
-        self.assertFalse(slow['holds'])
-        self.assertFalse(slow.get('inconclusive'))
-        empty = self.w([3], [3]); empty['latency'] = [r for r in empty['latency'] if r['dispatch_us'] < 1_030_000_000]
-        self.assertTrue(cd.line_no_delay(empty).get('inconclusive'))    # no swap-window row: a gap, never PASS
 
 
 class A03LinesTest(unittest.TestCase):
@@ -1449,176 +1422,6 @@ class A04LinesTest(unittest.TestCase):
         faults = [{'kind': 'stop', 'target': 'bridge0', 'exit_code': 0}, stops[0], {'kind': 'kill', 'target': 'me1'}, stops[1]]
         self.assertEqual([x['target'] for x in cd.engine_stops(faults, 1)], ['me0', 'me1'])
         self.assertIn('engine_polite_stop', cd.DRILLS['a04-regenesis']['lines'])
-
-
-class A05LinesTest(unittest.TestCase):
-    B = 'b' * 40
-
-    def swaps(self, kind='stop', build=None, ready_after_kill=1.1):
-        out = []
-        for n, (a, b) in enumerate(((30.0, 31.6), (50.0, 51.5))):
-            out.append({'slot': f'fwd{n}', 'kind': kind, 'start_s': a, 'ready_s': b, 'pre_build': None,
-                        'replace': {'old': {'sha256': next(iter(core_contracts.HEALTH_BUILD_ABSENT)),
-                                            'source_sha': '2be3a1999ca193c0f37db7f6e460edd652c55fa1'},
-                                    'new': {'sha256': 'c' * 64, 'source_sha': self.B}, 'build_health': build or self.B,
-                                    'f7_rejected': 0, 'ready_after_kill_s': ready_after_kill if kind == 'kill' else None}})
-        return out
-
-    def progress(self, stall=None):
-        rows, seq = [], 0
-        for i in range(0, 400):
-            t = 1000.0 + i * 0.25
-            if not (stall and stall[0] <= t - 1000.0 < stall[1]):
-                seq += 25
-            rows.append(S(t, me0=dict(lead('me'), match_engine_next_journal_seq=float(seq),
-                                      match_durable_duplicates_suppressed_total=float(seq // 2))))
-        return rows
-
-    def w(self, **kw):
-        base = {'b_source_sha': self.B, 'swaps': self.swaps(), 't0_ms': 1_000_000, 'samples': self.progress(),
-                'settings': dict(cd.SETTINGS), 'tap_dispatch': [], 'n': 2}
-        base.update(kw)
-        return base
-
-    def test_build_witness_and_a_same_build_swap(self):
-        self.assertTrue(cd.line_build_witness(self.w())['holds'])
-        self.assertFalse(cd.line_build_witness(self.w(swaps=self.swaps(build='d' * 40)))['holds'])
-        pre = self.swaps(); pre[0]['pre_build'] = self.B
-        self.assertFalse(cd.line_build_witness(self.w(swaps=pre))['holds'])     # build A must not report build B
-        self.assertFalse(cd.line_build_witness(self.w(swaps=self.swaps()[:1]))['holds'])
-
-    def test_build_witness_judges_the_reverse_direction(self):
-        """RED 5d0339f: entries 22/23 (s17-a05-reverse, cut -> build A) FAIL build_witness 9/9:
-        the line wanted 'no build before, build B after', but there the swapped-out cut binary reports its source sha and the
-        swapped-in build A (ct 2be3a19) has no /health build field. Each side is judged by what its binary reports."""
-        A = '2be3a1999ca193c0f37db7f6e460edd652c55fa1'                       # build A, ct 2be3a19
-        a_fwd = next(iter(core_contracts.HEALTH_BUILD_ABSENT))
-        cut, cut_sha = 'e' * 40, 'f' * 64
-
-        def rev(build=None, pre=cut, new_sha=a_fwd, old_sha=cut_sha, n=2):
-            return [{'slot': f'fwd{i}', 'kind': 'stop', 'start_s': 30.0 + 20 * i, 'ready_s': 31.5 + 20 * i, 'pre_build': pre,
-                     'replace': {'old': {'artifact': 'forwarder', 'sha256': old_sha, 'source_sha': cut},
-                                 'new': {'artifact': 'forwarder_b', 'sha256': new_sha, 'source_sha': A},
-                                 'build_health': build, 'f7_rejected': 0}} for i in range(n)]
-        line = cd.line_build_witness(self.w(b_source_sha=A, swaps=rev()))
-        self.assertTrue(line['holds'], line)
-        refused = {'no swap: the cut binary still answers': rev(build=cut),
-                   'build A does not report a build': rev(build=A),
-                   'the swapped-out cut binary reported none': rev(pre=None),
-                   'a swapped-in binary that is not the pinned build A': rev(new_sha='9' * 64),
-                   'one swap only': rev(n=1),
-                   'same bytes': rev(new_sha=cut_sha)}
-        for why, swaps in refused.items():
-            with self.subTest(refused=why):
-                self.assertFalse(cd.line_build_witness(self.w(b_source_sha=A, swaps=swaps))['holds'])
-        # the forward direction keeps its rule: build A before (no build field), build B after
-        fwd = rev(build=self.B, pre=None)
-        for s in fwd:
-            s['replace']['old'], s['replace']['new'] = ({'artifact': 'forwarder', 'sha256': a_fwd, 'source_sha': A},
-                                                        {'artifact': 'forwarder_b', 'sha256': cut_sha, 'source_sha': self.B})
-        self.assertTrue(cd.line_build_witness(self.w(swaps=fwd))['holds'])
-        fwd[0]['pre_build'] = A
-        self.assertFalse(cd.line_build_witness(self.w(swaps=fwd))['holds'])
-
-    def test_survivor_delivered_n1_control_and_a_vacuous_window(self):
-        self.assertTrue(cd.line_survivor_delivered(self.w())['holds'])
-        n1 = cd.line_survivor_delivered(self.w(samples=self.progress(stall=(30.0, 31.6))))
-        self.assertFalse(n1['holds'])
-        self.assertFalse(n1.get('inconclusive'))
-        short = self.swaps(); short[0]['ready_s'] = 30.5
-        self.assertTrue(cd.line_survivor_delivered(self.w(swaps=short)).get('inconclusive'))
-
-    def test_dup_outcomes_counts_n_minus_1_per_dispatch_outside_the_windows(self):
-        t0 = 1_000_000
-        # 25 journal seqs per 0.25 s; duplicates half of them; dispatches: one command per 2 journal seqs => 50/s
-        tap = [{'seq': i + 1, 'id_high': i + 1, 'id_low': 0, 'kind': 'CREATE', 'at_us': (t0 + i * 20) * 1000} for i in range(5000)]
-        w = self.w(tap_dispatch=tap)
-        line = cd.line_dup_outcomes(w)
-        self.assertTrue(line['holds'], line)
-        n1 = self.w(tap_dispatch=tap, samples=[dict(s, roles={'me0': dict(s['roles']['me0'],
-                    match_durable_duplicates_suppressed_total=min(s['roles']['me0']['match_durable_duplicates_suppressed_total'], 3000.0))})
-                    for s in self.progress()])
-        self.assertFalse(cd.line_dup_outcomes(n1)['holds'])          # N = 1 after the stop: no duplicates
-
-    def test_dup_outcomes_slack_default_and_an_unsampled_edge(self):
-        """Measured duplicates - dispatches = -1 (2059 vs 2060, 3129 vs 3130); the default slack is 10, a setting.
-        A window edge with no sampler row is INCONCLUSIVE, never FAIL."""
-        self.assertEqual(cd.SETTINGS['A05_DUP_EDGE_SLACK'], 10)
-        t0 = 1_000_000
-        tap = [{'seq': i + 1, 'id_high': i + 1, 'id_low': 0, 'kind': 'CREATE', 'at_us': (t0 + i * 20) * 1000} for i in range(5000)]
-        line = cd.line_dup_outcomes(self.w(tap_dispatch=tap, samples=[]))
-        self.assertFalse(line['holds']); self.assertTrue(line.get('inconclusive'))
-        off = [dict(s, roles={'me0': dict(s['roles']['me0'], match_durable_duplicates_suppressed_total=
-                                          s['roles']['me0']['match_durable_duplicates_suppressed_total'] + (15 if s['t0'] >= 1070 else 0))})
-               for s in self.progress()]
-        self.assertFalse(cd.line_dup_outcomes(self.w(tap_dispatch=tap, samples=off))['holds'])   # 15 off > 10
-
-    def test_dup_outcomes_counts_dispatches_over_the_span_the_counter_reads_cover(self):
-        """RED: the embedded fwd-upgrade entry FAILed 2031 vs 2056 with the counter exact. The row before the lower edge
-        was read 2 ms before it, the row before the upper edge 251 ms before it (the next one 4 ms after the edge): the
-        counter covered 19.75 s while the tap was counted over 20 s, 25 dispatches short at 100/s. Counted over the rows'
-        own read times, the duplicates equal the dispatches."""
-        t0 = 1_000_000
-        tap = [{'seq': i + 1, 'id_high': i + 1, 'id_low': 0, 'kind': 'CREATE', 'at_us': (t0 + i * 10) * 1000} for i in range(10_000)]
-        times = [1000.0 + k * 0.25 - 0.002 for k in range(400)]
-        times[120] = 1030.004                                   # the read that would have been 2 ms before 30 s
-        rows = [S(t, me0=dict(lead('me'), match_durable_duplicates_suppressed_total=float(
-                sum(1 for r in tap if r['at_us'] < t * 1_000_000)))) for t in times]
-        line = cd.line_dup_outcomes(self.w(tap_dispatch=tap, samples=rows))
-        self.assertTrue(line['holds'], line)
-        base = line['detail']['windows']['baseline']
-        self.assertEqual(base['span_s'], [9.998, 29.748])
-        self.assertEqual(base['duplicates'], base['dispatches'])
-        # the nominal-window count the line used to compare against: 25 more dispatches than the counter could see
-        nominal = sum(1 for r in tap if (t0 + 10_000) * 1000 <= r['at_us'] < (t0 + 30_000) * 1000)
-        self.assertEqual(nominal - base['duplicates'], 25)
-        # the alignment is no slack: one in 50 dispatches never duplicated still FAILs (40 off > 10)
-        lost = [dict(r, roles={'me0': dict(r['roles']['me0'], match_durable_duplicates_suppressed_total=
-                                           r['roles']['me0']['match_durable_duplicates_suppressed_total']
-                                           - sum(1 for x in tap[::50] if x['at_us'] < r['t0'] * 1_000_000))}) for r in rows]
-        self.assertFalse(cd.line_dup_outcomes(self.w(tap_dispatch=tap, samples=lost))['holds'])
-
-    def test_n1_hold_makes_the_controls_gap_exceed_the_slack(self):
-        """The n1 windows were 1.08-1.3 s (survivor gap 0.76 s < 1.0 s; settle lag 51 vs 5 + 40). With the
-        single slot held A05_N1_HOLD_S the window is >= 5 s: no progress for 5 s FAILs survivor_delivered and the lag of a
-        5 s settlement stop FAILs settle_no_gap by far more than the slack."""
-        hold = cd.SETTINGS['A05_N1_HOLD_S']
-        self.assertGreaterEqual(hold, 3 * cd.SETTINGS['SURVIVOR_MAX_GAP_S'])
-        swaps = self.swaps()[:1]; swaps[0]['ready_s'] = 30.0 + hold + 1.1
-        line = cd.line_survivor_delivered(self.w(swaps=swaps, samples=self.progress(stall=(30.1, 30.0 + hold + 1.05))))
-        self.assertFalse(line['holds']); self.assertFalse(line.get('inconclusive'))
-        self.assertGreater(line['detail'][0]['max_gap_s'], 3 * cd.SETTINGS['SURVIVOR_MAX_GAP_S'])
-
-        def lag_rows(lo, hi, rate=40):
-            rows = []
-            for i in range(400):
-                t = 1000.0 + i * 0.25
-                lag = 4 if not (lo <= t - 1000.0 < hi) else 4 + int(rate * (t - 1000.0 - lo))
-                rows.append(S(t, me0=dict(lead('me'), match_trades_total=float(1000 + i)),
-                              ae0=dict(lead('ae'), core_last_applied_trade_id=float(1000 + i - lag))))
-            return rows
-        bswaps = [dict(swaps[0], slot='bridge0')]
-        line = cd.line_settle_no_gap(self.w(swaps=bswaps, samples=lag_rows(30.0, 30.0 + hold + 1.1)))
-        self.assertFalse(line['holds'])
-        self.assertGreater(line['detail']['swaps'][0]['max_lag'], 4 * (4 + cd.SETTINGS['A05_SETTLE_LAG_SLACK']))
-
-    def test_ready_after_kill_bound(self):
-        self.assertTrue(cd.line_ready_after_kill(self.w(swaps=self.swaps('kill')))['holds'])
-        self.assertFalse(cd.line_ready_after_kill(self.w(swaps=self.swaps('kill', ready_after_kill=7.0)))['holds'])
-        self.assertFalse(cd.line_ready_after_kill(self.w(swaps=self.swaps('stop')))['holds'])
-
-    def test_settle_no_gap_and_the_bridge_n1_control(self):
-        def lag_rows(spike):
-            rows = []
-            for i in range(400):
-                t = 1000.0 + i * 0.25
-                lag = 30 if not (30.0 <= t - 1000.0 < 31.6) else spike
-                rows.append(S(t, me0=dict(lead('me'), match_trades_total=float(1000 + i)),
-                              ae0=dict(lead('ae'), core_last_applied_trade_id=float(1000 + i - lag))))
-            return rows
-        swaps = [dict(s, slot=s['slot'].replace('fwd', 'bridge')) for s in self.swaps()]
-        self.assertTrue(cd.line_settle_no_gap(self.w(swaps=swaps, samples=lag_rows(40)))['holds'])
-        self.assertFalse(cd.line_settle_no_gap(self.w(swaps=swaps, samples=lag_rows(400)))['holds'])
 
 
 class A06LinesTest(unittest.TestCase):
@@ -1988,15 +1791,16 @@ class SamplerWatcherTest(unittest.TestCase):
 
 
 class BaseKindTableTest(unittest.TestCase):
-    SCHEDULED = {'a03-lifetime', 'a04-regenesis', 'a04-one-bridge-halt', 'a05-fwd-upgrade', 'a05-fwd-kill', 'a05-bridge-upgrade',
-           'a06-two-forwarders-ticks', 'a01-fwdring', 'c13-enginedriverkill'}
+    SCHEDULED = {'a03-lifetime', 'a04-regenesis', 'a04-one-bridge-halt', 'a06-two-forwarders-ticks', 'a01-fwdring',
+                 'c13-enginedriverkill'}
 
-    def test_s16_drills_controls_and_reds_are_tabled(self):
+    def test_drills_controls_and_reds_are_tabled(self):
         self.assertTrue(self.SCHEDULED <= set(cd.DRILLS))
         self.assertEqual({c for c in cd.CONTROLS if cd.CONTROLS[c][0] in self.SCHEDULED} | {'edk-cnctimeout'},
-                         {'a03-cap100k', 'a03-nokill', 'a04-noregen', 'a04-earlyrestart', 'a05-fwd-upgrade-n1',
-                          'a05-bridge-upgrade-n1', 'a06-n1', 'fwdring-pause15', 'fwdring-nopause', 'edk-nokill',
-                          'edk-cnctimeout'})
+                         {'a03-cap100k', 'a03-nokill', 'a04-noregen', 'a04-earlyrestart', 'a06-n1', 'fwdring-pause15',
+                          'fwdring-nopause', 'edk-nokill', 'edk-cnctimeout'})
+        # the A05 upgrade drills ran on an older forwarder and bridge (build A): retired with the clean genesis
+        self.assertFalse([n for n in list(cd.DRILLS) + list(cd.CONTROLS) if n.startswith('a05')])
         self.assertEqual((cd.REDS['red-a03']['drill'], cd.REDS['red-a04']['drill']), ('a03-lifetime', 'a04-regenesis'))
         for name in self.SCHEDULED:
             spec = cd.DRILLS[name]
@@ -2025,20 +1829,16 @@ class BaseKindTableTest(unittest.TestCase):
             self.assertEqual(cd.plan_for(cd.DRILLS['a04-regenesis'], 1)['tap_ms'] / 1000 - life2, 200)
 
     def test_a03_scenarios_may_stage_the_norelease_build_in_both_slots(self):
-        """RED 6380b01: 'GREEN drills run the real binaries only' for core-drill-a03-lifetime on s16-a03."""
+        """RED 6380b01: 'GREEN drills run the real binaries only' for core-drill-a03-lifetime on an A03 kind."""
         a03 = StubFixture(slots={'fwd0': 'forwarder_b', 'fwd1': 'forwarder_b', 'bridge0': 'bridge', 'bridge1': 'bridge'},
                           artifacts={'forwarder_b': {'driver': 'external', 'target': 'ct_forwarder_nc_norelease'},
                                      'forwarder': {'driver': 'external', 'target': 'ct-forwarder'}, 'bridge_b': None})
-        a03.m['manifest_kind'] = 's16-a03'
+        a03.m['manifest_kind'] = 's17-a03'
         with mock.patch.object(cd.DrillRun, 'run', lambda self: {'status': 'PASS', 'lines': {}, 'of_rows': {}}):
             self.assertEqual(cd.scenario(a03, 'core-drill-a03-lifetime', '/nonexistent')['status'], 'PASS')
-            a03.m['manifest_kind'] = 's16'
+            a03.m['manifest_kind'] = 's17'
             with self.assertRaisesRegex(Inconclusive, 'GREEN drills run the real binaries only'):
                 cd.scenario(a03, 'core-drill-a03-lifetime', '/nonexistent')
-            a03.m['manifest_kind'] = 's16-a03'
-            a03.m['artifacts']['forwarder_b']['target'] = 'ct-forwarder'     # past check_build_b: the slot guard itself
-            with self.assertRaisesRegex(Inconclusive, 'GREEN drills run the real binaries only'):
-                cd.scenario(a03, 'core-drill-a05-fwd-upgrade', '/nonexistent')
 
     def test_s17_a03_kinds_run_the_declared_phase_1_exception_and_nothing_else(self):
         """RED 5d0339f: entries 09/20 (s17-a03, s17-a03-embedded) refused before running,
@@ -2052,11 +1852,10 @@ class BaseKindTableTest(unittest.TestCase):
             f.m['manifest_kind'] = kind
             return f
         with mock.patch.object(cd.DrillRun, 'run', lambda self: {'status': 'PASS', 'lines': {}, 'of_rows': {}}):
-            for kind in ('s17-a03', 's17-a03-embedded', 's16-a03', 's16-a03-embedded'):
+            for kind in ('s17-a03', 's17-a03-embedded', 's17-a03-ext'):
                 with self.subTest(kind=kind):
                     self.assertEqual(cd.scenario(a03(kind), 'core-drill-a03-lifetime', '/nonexistent')['status'], 'PASS')
             refused = {'GREEN kind': (a03('s17'), 'core-drill-a03-lifetime'),
-                       'A05 kind': (a03('s17-a05'), 'core-drill-a03-lifetime'),
                        'other drill': (a03('s17-a03'), 'core-drill-lostack'),
                        'other nc target': (a03('s17-a03', target='ct_forwarder_nc_noresync'), 'core-drill-a03-lifetime'),
                        'one slot only': (a03('s17-a03', slots={'fwd0': 'forwarder_b', 'fwd1': 'forwarder', 'bridge0': 'bridge',
@@ -2068,7 +1867,7 @@ class BaseKindTableTest(unittest.TestCase):
                 with self.subTest(refused=why), self.assertRaisesRegex(Inconclusive, 'GREEN drills run the real binaries only'):
                     cd.scenario(fixture, name, '/nonexistent')
 
-    def test_s16_red_scenarios_need_their_negative_builds(self):
+    def test_red_scenarios_need_their_negative_builds(self):
         with self.assertRaisesRegex(Inconclusive, 'needs the negative build bridge_b'):
             cd.scenario(StubFixture(), 'core-red-a04', '/nonexistent')
         with self.assertRaisesRegex(Inconclusive, 'needs the negative build forwarder_b'):
@@ -2101,33 +1900,6 @@ class ScheduleDrillsTest(unittest.TestCase):
         run.health_of = lambda role: (200, {})
         run.kill = lambda role: calls.append(('kill', role)) or run.ledger.open('kill', role)
         return run, calls
-
-    def test_a05_swaps_slot0_at_30_and_slot1_at_50_and_heals_each(self):
-        run, calls = self.run_for('a05-fwd-upgrade')
-        run.faults_a05()
-        self.assertEqual([c for c in calls if c[0] != 'at'][:4],
-                         [('stop', 'fwd0'), ('replace', 'fwd0', 'forwarder_b', False), ('stop', 'fwd1'),
-                          ('replace', 'fwd1', 'forwarder_b', False)])
-        self.assertEqual([c[1] for c in calls if c[0] == 'at'], [30, 50])
-        self.assertFalse(run.ledger.fault_open())
-        self.assertEqual([s['slot'] for s in run.swaps], ['fwd0', 'fwd1'])
-        self.assertTrue(all(s['ready_s'] >= s['start_s'] for s in run.swaps))
-
-    def test_a05_kill_swap_replaces_after_kill(self):
-        run, calls = self.run_for('a05-fwd-kill')
-        run.faults_a05()
-        self.assertIn(('replace', 'fwd0', 'forwarder_b', True), calls)
-        self.assertEqual([r['kind'] for r in run.ledger.faults()], ['kill', 'kill'])
-
-    def test_a05_n1_control_removes_the_survivor_first_and_never_replaces_it(self):
-        run, calls = self.run_for('a05-bridge-upgrade', {'n1': True, 'control': 'a05-bridge-upgrade-n1'})
-        run.faults_a05()
-        self.assertEqual([c for c in calls if c[0] in ('stop', 'replace')],
-                         [('stop', 'bridge1'), ('stop', 'bridge0'), ('replace', 'bridge0', 'bridge_b', False)])
-        self.assertEqual(run.removed, {'bridge1'})
-        skipped = [r for r in run.ledger.rows if 'skipped' in r]
-        self.assertEqual((skipped[0]['target'], skipped[0]['witness']['exit_code']), ('bridge1', 0))
-        self.assertFalse(run.ledger.fault_open())
 
     def test_fwdring_nopause_records_bracketed_skip_rows(self):
         import tempfile
@@ -2217,21 +1989,6 @@ class ScheduleDrillsTest(unittest.TestCase):
         self.assertIsNotNone(run.cold['peer_paused_s'])
         self.assertFalse(run.ledger.fault_open())
 
-    def test_a05_n1_control_holds_the_single_slot_down(self):
-        """Items 6, 7: the n1 controls hold the swapped slot down A05_N1_HOLD_S before the replacement; GREEN does not."""
-        for drill in ('a05-fwd-upgrade', 'a05-bridge-upgrade'):
-            run, calls = self.run_for(drill, {'n1': True, 'control': drill + '-n1'})
-            slept = []
-            run.sleep = slept.append
-            run.faults_a05()
-            self.assertEqual(slept, [cd.SETTINGS['A05_N1_HOLD_S']], drill)
-            self.assertEqual(run.ledger.faults()[0]['witness']['held_s'], cd.SETTINGS['A05_N1_HOLD_S'])
-            run, calls = self.run_for(drill)
-            slept = []
-            run.sleep = slept.append
-            run.faults_a05()
-            self.assertEqual(slept, [], drill)
-
     def test_a06_scrapes_the_core_around_the_kill_and_brackets_the_restart(self):
         run, calls = self.run_for('a06-two-forwarders-ticks', ports={'ae_base': 19300, 'stride': 100})
         run.f.m['ports'] = {'ae_base': 19300, 'stride': 100, 'forwarder_http': 7}
@@ -2252,36 +2009,6 @@ class ScheduleDrillsTest(unittest.TestCase):
         self.assertEqual(cd._iso_ns('1970-01-01T00:00:01.5Z'), 1_500_000_000)
         self.assertEqual(cd._iso_ns('1970-01-01T00:00:02.123456789Z') - cd._iso_ns('1970-01-01T00:00:02Z'), 123456789)
 
-
-
-class A05KeepTest(unittest.TestCase):
-    """A05-keep swaps one forwarder and one bridge with keep_state=True."""
-
-    def test_the_drill_is_declared(self):
-        spec = cd.DRILLS['a05-keep']
-        self.assertEqual((spec['swap'], spec['how'], spec['keep_state']), ('both', 'stop', True))
-        self.assertIn('keep_state', spec['lines'])
-
-    def test_faults_swap_fwd0_then_bridge0_keeping_state(self):
-        run = cd.DrillRun.__new__(cd.DrillRun)
-        run.spec, run.variant, run.removed = cd.DRILLS['a05-keep'], {}, set()
-        calls = []
-        run.at = lambda t: calls.append(('at', t))
-        run.health_of = lambda slot: (200, {})
-        def swap(slot, artifact, how='stop', record=None, hold_s=0.0, keep_state=False):
-            calls.append((slot, artifact, keep_state)); record.append({'slot': slot})
-        run.swap = swap
-        run.f = None
-        run.faults_a05()
-        self.assertEqual([c for c in calls if c[0] != 'at'], [('fwd0', 'forwarder_b', True), ('bridge0', 'bridge_b', True)])
-
-    def test_keep_state_line(self):
-        swaps = [{'slot': 'fwd0', 'replace': {'keep_state': True, 'state_dir': '/x/state/fwd0'}},
-                 {'slot': 'bridge0', 'replace': {'keep_state': True, 'state_dir': '/x/state/bridge0'}}]
-        self.assertTrue(cd.line_keep_state({'swaps': swaps})['holds'])
-        swaps[1]['replace']['keep_state'] = False
-        self.assertFalse(cd.line_keep_state({'swaps': swaps})['holds'])
-        self.assertFalse(cd.line_keep_state({'swaps': swaps[:1]})['holds'])
 
 
 if __name__ == '__main__':

@@ -949,7 +949,7 @@ class ReleaseCutProjectorTest(unittest.TestCase):
         self.temp.cleanup()
 
     def found(self, m):
-        return self.rc.check_cut(m, old_pins=self.w.pins).items
+        return self.rc.check_cut(m).items
 
     def test_the_cut_carries_oe_projector_and_its_aeron_patches(self):
         self.assertIn('oe-projector', self.w.m['artifacts'])
@@ -970,7 +970,7 @@ class ReleaseCutProjectorTest(unittest.TestCase):
         # an rc2-cut/3 cut stays valid without it
         old = __import__('test_release_cut').World(self.root / 'old', 'rc2-cut/3')
         self.assertNotIn('aeron_patches', old.m['substrate'])
-        self.assertEqual(self.rc.check_cut(old.m, old_pins=old.pins).items, [])
+        self.assertEqual(self.rc.check_cut(old.m).items, [])
 
     def nc(self, control='PROJ_NC_DROP_ONE', defines=('PROJ_NC_DROP_ONE',), body=None):
         build = self.root / ('pj-nc-' + control.lower()); (build / 'inst' / 'bin').mkdir(parents=True, exist_ok=True)
@@ -981,7 +981,7 @@ class ReleaseCutProjectorTest(unittest.TestCase):
 
     def fixture(self, cls, **extra):
         m = {'artifacts': extra, 'harness_commit': self.w.m['harness_commit'], 'harness_dirty': False}
-        return self.rc.check_fixture(m, self.w.m, cls, old_pins=self.w.pins).items
+        return self.rc.check_fixture(m, self.w.m, cls).items
 
     def test_a_projector_control_build_is_the_cuts_gateway_with_its_define(self):
         self.assertEqual(self.fixture('rig', history_projector_nc=self.nc()), [])

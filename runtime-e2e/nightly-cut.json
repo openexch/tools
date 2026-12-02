@@ -1,6 +1,6 @@
 {
  "money_schema_version": 11,
- "note": "Default nightly plan on the cut, fixed order (RED-1, RED-2 on s17-red1 / s17-red2, and A05-keep).",
+ "note": "Default nightly plan on the cut, fixed order (RED-1, RED-2 on s17-red1 / s17-red2).",
  "entries": [
   {
    "kind": "s17",
@@ -51,18 +51,6 @@
    "scenario": "core-drill-a04-one-bridge-halt"
   },
   {
-   "kind": "s17-a05",
-   "scenario": "core-drill-a05-fwd-upgrade"
-  },
-  {
-   "kind": "s17-a05",
-   "scenario": "core-drill-a05-fwd-kill"
-  },
-  {
-   "kind": "s17-a05",
-   "scenario": "core-drill-a05-bridge-upgrade"
-  },
-  {
    "kind": "s17",
    "scenario": "core-drill-a06-two-forwarders-ticks"
   },
@@ -87,18 +75,6 @@
    "scenario": "core-drill-a03-lifetime"
   },
   {
-   "kind": "s17-a05-embedded",
-   "scenario": "core-drill-a05-fwd-upgrade"
-  },
-  {
-   "kind": "s17-a05-reverse",
-   "scenario": "core-drill-a05-fwd-upgrade"
-  },
-  {
-   "kind": "s17-a05-reverse",
-   "scenario": "core-drill-a05-bridge-upgrade"
-  },
-  {
    "kind": "s17-red-a03",
    "scenario": "core-red-a03"
   },
@@ -109,10 +85,6 @@
   {
    "kind": "s17-ctl-edk-cnctimeout",
    "scenario": "core-control-edk-cnctimeout"
-  },
-  {
-   "kind": "s17-a05-keep",
-   "scenario": "core-drill-a05-keep"
   },
   {
    "kind": "s17-red1",

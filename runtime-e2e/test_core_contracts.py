@@ -267,62 +267,48 @@ class EngineDriverManifestTest(unittest.TestCase):
         m['manifest_kind'] = kind
         return m, Path(self.dir) / (kind + '--r1.json')
 
-    def test_a05_manifest_refuses_a_negative_build_as_build_b(self):
-        m, path = self.b_manifest('s16-a05', 'ct-forwarder'); self.check(m, path)
-        m, path = self.b_manifest('s16-a05', 'ct_forwarder_nc_norelease')
-        self.bad(m, 'an A05 manifest stages the negative build ct_forwarder_nc_norelease as forwarder_b', path=path)
-        m, path = self.b_manifest('s16-a05', 'ct-forwarder'); m['artifacts']['forwarder_b'].pop('target')
-        self.bad(m, 'forwarder_b needs a pinned CMake target', path=path)
-        # scenario-level: core-drill-a05-* refuses it whatever the kind says
-        fx = types.SimpleNamespace(m=self.b_manifest('s16-a05', 'ct_forwarder_nc_norelease')[0])
-        fx.m['slot_artifacts'].update(fwd0='forwarder', fwd1='forwarder')
-        with self.assertRaisesRegex(Violation, 'negative build ct_forwarder_nc_norelease as forwarder_b'):
-            core_drills.scenario(fx, 'core-drill-a05-fwd-upgrade', self.dir)
-        fx.m['artifacts']['forwarder_b']['target'] = 'ct-forwarder'
-        fx.clock, fx.sleep = time.time, (lambda s: None)
-        from unittest import mock                                              # the guard passed; the drill was added later
-        with mock.patch.object(core_drills.DrillRun, 'run', lambda run: {'status': 'PASS', 'lines': {}, 'of_rows': {}}):
-            self.assertEqual(core_drills.scenario(fx, 'core-drill-a05-fwd-upgrade', self.dir)['status'], 'PASS')
-
     def test_red_manifest_refuses_a_non_nc_build_b(self):
-        m, path = self.b_manifest('s16-red-a03', 'ct_forwarder_nc_norelease'); self.check(m, path)
-        m, path = self.b_manifest('s16-red-a03', 'ct-forwarder')
+        m, path = self.b_manifest('s17-red-a03', 'ct_forwarder_nc_norelease'); self.check(m, path)
+        m, path = self.b_manifest('s17-red-a03', 'ct-forwarder')
         self.bad(m, 'a RED manifest stages the real build ct-forwarder as forwarder_b', path=path)
-        fx = types.SimpleNamespace(m=self.b_manifest('s16-red-a03', 'ct-forwarder')[0])
+        fx = types.SimpleNamespace(m=self.b_manifest('s17-red-a03', 'ct-forwarder')[0])
         with self.assertRaisesRegex(Violation, 'real build ct-forwarder as forwarder_b'):
             core_drills.scenario(fx, 'core-red-a03', self.dir)
 
     def test_a03_manifest_pins_the_norelease_phase_and_build_a(self):
         """A03 phase 1 runs ct_forwarder_nc_norelease, then replace_slot swaps to build A."""
-        m, path = self.b_manifest('s16-a03', 'ct_forwarder_nc_norelease'); self.check(m, path)
-        m, path = self.b_manifest('s16-a03', 'ct_forwarder_nc_noresync')
+        m, path = self.b_manifest('s17-a03', 'ct_forwarder_nc_norelease'); self.check(m, path)
+        m, path = self.b_manifest('s17-a03', 'ct_forwarder_nc_noresync')
         self.bad(m, 'an A03 manifest stages ct_forwarder_nc_norelease as forwarder_b', path=path)
-        m, path = self.b_manifest('s16-a03', 'ct_forwarder_nc_norelease'); m['artifacts']['forwarder']['target'] = 'ct_forwarder_nc_noresync'
+        m, path = self.b_manifest('s17-a03', 'ct_forwarder_nc_norelease'); m['artifacts']['forwarder']['target'] = 'ct_forwarder_nc_noresync'
         self.bad(m, 'build A forwarder must be a real build', path=path)
 
     def test_green_kinds_stage_no_build_b(self):
-        m, path = self.b_manifest('s16', 'ct-forwarder')
-        self.bad(m, 'manifest kind s16 stages no build B', path=path)
+        m, path = self.b_manifest('s17', 'ct-forwarder')
+        self.bad(m, 'manifest kind s17 stages no build B', path=path)
 
     def test_manifest_kind_matches_file_name(self):
-        m, _ = self.b_manifest('s16-a05', 'ct-forwarder')
-        self.bad(m, 'manifest kind s16-a05 does not match the file name x.json', path=Path(self.dir) / 'x.json')
+        m, _ = self.b_manifest('s17-a03', 'ct_forwarder_nc_norelease')
+        self.bad(m, 'manifest kind s17-a03 does not match the file name x.json', path=Path(self.dir) / 'x.json')
+        for retired in ('s16', 's16-a05', 's17-a05', 's17-xver', 's17-rollback'):
+            m['manifest_kind'] = retired
+            self.bad(m, f'unknown manifest kind {retired}', path=Path(self.dir) / f'{retired}--r1.json')
         m['manifest_kind'] = 's16-nope'
         self.bad(m, 'unknown manifest kind s16-nope', path=Path(self.dir) / 's16-nope--r1.json')
 
     def test_b_artifact_needs_a_40_hex_source_sha(self):
-        m, path = self.b_manifest('s16-a05', 'ct-forwarder')
+        m, path = self.b_manifest('s17-a03', 'ct_forwarder_nc_norelease')
         m['artifacts']['forwarder_b']['source_sha'] = 'abc'
         self.bad(m, 'missing artifact source commit: forwarder_b', Inconclusive, path=path)
 
     def test_engine_driver_skip_is_refused_outside_its_control(self):
-        m = ext_manifest(self.dir); m['manifest_kind'] = 's16-ctl-edk-cnctimeout'
-        ok = Path(self.dir) / 's16-ctl-edk-cnctimeout--r1.json'
+        m = ext_manifest(self.dir); m['manifest_kind'] = 's17-ctl-edk-cnctimeout'
+        ok = Path(self.dir) / 's17-ctl-edk-cnctimeout--r1.json'
         self.assertEqual(core_contracts.check_engine_driver_skip(m, ok, '1'), ('ae0', 'me0'))
         self.assertEqual(core_contracts.check_engine_driver_skip(m, ok, None), ())
-        for kind in ('s16-ext', 's16'):
+        for kind in ('s17-ext', 's17'):
             other = dict(m, manifest_kind=kind)
-            with self.subTest(kind=kind), self.assertRaisesRegex(Violation, 'ENGINE_DRIVER_SKIP is refused outside s16-ctl-edk-cnctimeout'):
+            with self.subTest(kind=kind), self.assertRaisesRegex(Violation, 'ENGINE_DRIVER_SKIP is refused outside s17-ctl-edk-cnctimeout'):
                 core_contracts.check_engine_driver_skip(other, Path(self.dir) / (kind + '--r1.json'), '1')
         with self.assertRaisesRegex(Violation, 'ENGINE_DRIVER_SKIP is refused outside'):
             core_contracts.check_engine_driver_skip(ext_manifest(self.dir), self.path, '1')

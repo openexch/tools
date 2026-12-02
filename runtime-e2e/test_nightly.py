@@ -22,12 +22,12 @@ import nightly
 class ChildManifestNameTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.dir = Path(self.temp.name)
-        self.path = self.dir / 's16-ext--night.json'
+        self.path = self.dir / 's17-ext--night.json'
 
     def tearDown(self):
         self.temp.cleanup()
 
-    def template(self, kind='s16-ext'):
+    def template(self, kind='s17-ext'):
         m = {'run_id': 'rc2-0123456789ab', 'state_root': str(self.dir / 'fixtures' / 'rc2-0123456789ab'), 'artifacts': {}}
         if kind:
             m['manifest_kind'] = kind
@@ -41,7 +41,7 @@ class ChildManifestNameTest(unittest.TestCase):
 
     def test_nightly_derive_keeps_the_kind_in_the_file_name(self):
         path = nightly.derive(self.template(), self.path, 'core-drill-a04-regenesis')
-        self.assertTrue(path.name.startswith('s16-ext--'), path.name)
+        self.assertTrue(path.name.startswith('s17-ext--'), path.name)
         child = self.accepted(path)
         self.assertNotEqual(child['run_id'], 'rc2-0123456789ab')
         second = nightly.derive(self.template(), self.path, 'core-drill-a04-regenesis')
@@ -60,14 +60,14 @@ class ChildManifestNameTest(unittest.TestCase):
             seen.append(manifest); output.mkdir(parents=True)
             (output / 'result.json').write_text(json.dumps({'status': 'PASS', 'teardown': 'COMPLETE_OWNED_RESOURCES_ONLY'}))
             return types.SimpleNamespace(wait=lambda timeout=None: 0)
-        m = dict(self.template('s16'), timeouts='production', limits={'cpu_set_by_role': {}})
+        m = dict(self.template('s17'), timeouts='production', limits={'cpu_set_by_role': {}})
         out = self.dir / 'out'; out.mkdir()
         with mock.patch.object(core_scenarios.subprocess, 'Popen', popen):
-            result = core_scenarios.consecutive_boots(m, self.dir / 's16--boots.json', out, 2)
+            result = core_scenarios.consecutive_boots(m, self.dir / 's17--boots.json', out, 2)
         self.assertEqual(result['status'], 'PASS')
         self.assertEqual(len(seen), 2)
         for path in seen:
-            self.assertTrue(path.name.startswith('s16--'), path.name)
+            self.assertTrue(path.name.startswith('s17--'), path.name)
             self.accepted(path)
 
 
@@ -384,19 +384,21 @@ class UnitFilesTest(unittest.TestCase):
 
 
 class CutScenarioTableTest(unittest.TestCase):
-    """The xver/activation/rollback names and A05-keep are known; the default plan carries RED-1,
-    RED-2 and A05-keep on their cut kinds."""
+    """The activation names are known and the retired names are not; the default plan carries RED-1 and RED-2 on their
+    cut kinds."""
 
-    def test_every_cross_version_scenario_is_known(self):
-        import xver
-        for name in xver.SCENARIO_NAMES + ['core-drill-a05-keep']:
+    def test_the_activation_scenarios_are_known_and_the_retired_ones_are_not(self):
+        import activation
+        for name in activation.SCENARIO_NAMES:
             self.assertTrue(nightly.scenario_known(name), name)
-        self.assertFalse(nightly.scenario_known('core-xver-me-old-on-new'))
+        for name in ('core-act-toolkill', 'core-act-toolkill-2', 'core-xver-me-new-on-old-log', 'core-rollback-old-line',
+                     'core-drill-a05-keep', 'core-drill-a05-fwd-upgrade'):
+            self.assertFalse(nightly.scenario_known(name), name)
 
-    def test_default_plan_carries_red1_red2_and_a05_keep(self):
+    def test_default_plan_carries_red1_and_red2(self):
         plan = nightly.parse_plan(json.loads((Path(__file__).with_name('nightly-cut.json')).read_text()))
         pairs = {(e['kind'], e['scenario']) for e in plan}
-        self.assertTrue({('s17-red1', 'core-red-1'), ('s17-red2', 'core-red-2'), ('s17-a05-keep', 'core-drill-a05-keep')} <= pairs)
+        self.assertTrue({('s17-red1', 'core-red-1'), ('s17-red2', 'core-red-2')} <= pairs)
 
 
 class EntryEnvironmentTest(unittest.TestCase):
