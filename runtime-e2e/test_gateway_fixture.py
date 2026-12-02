@@ -657,8 +657,7 @@ class GatewayScenarioTest(unittest.TestCase):
         self.assertEqual(gateway_scenarios.control_of(m, 'tick-live-path'), 'market order not completed')
         with self.assertRaisesRegex(Inconclusive, 'is the control of tick-live-path'):
             gateway_drills.check_scenario(m, 'fill-visibility-core')
-        m['manifest_kind'] = 'gw-b3'
-        self.assertEqual(gateway_scenarios.control_of(m, 'gateway-kill-restart'), gateway_scenarios.STORED_TEXT)
+        self.assertNotIn('gw-b3', core_contracts.GATEWAY_KINDS)    # retired: the core runs behaviour 4 only
         m['manifest_kind'] = 'gw'
         self.assertIsNone(gateway_scenarios.control_of(m, 'gateway-kill-restart'))
         m['manifest_kind'] = 'gw-noreoffer'

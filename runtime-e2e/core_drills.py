@@ -250,7 +250,7 @@ def backfill(tap_rows, pending_entries, me_journal, known_orders, head):
         commands.add(key)
         rows.append({'seq': None, 'id_high': key[0], 'id_low': key[1], 'kind': KIND_NAMES.get(key[1] & 3, 'UNKNOWN'),
                      'order': event['order'], 'user': event['user'], 'old_leg': event['old_leg'], 'market': event['market'],
-                     'price': event['price'], 'quantity': event['quantity'], 'budget': event.get('budget', 0), 'at_ms': None,
+                     'price': event['price'], 'quantity': event['quantity'], 'budget': event.get('budget', 0), 'at_us': None,
                      'source': 'backfill', 'origin': 'me_outcome'})
     entries = []
     for event in me_journal:
@@ -265,7 +265,7 @@ def backfill(tap_rows, pending_entries, me_journal, known_orders, head):
                 continue
             releases.add(key)
             rows.append({'seq': None, 'id_high': key[0], 'id_low': key[1], 'kind': RELEASE_KIND, 'order': 0, 'user': 0,   # wire shape
-                         'old_leg': 0, 'market': 0, 'price': 0, 'quantity': 0, 'budget': 0, 'at_ms': None,
+                         'old_leg': 0, 'market': 0, 'price': 0, 'quantity': 0, 'budget': 0, 'at_us': None,
                          'source': 'backfill', 'origin': 'me_release'})
     report['rows'] = len(rows)
     return rows, report
@@ -774,30 +774,32 @@ def lat_summary(values):
 
 
 def latency_table(dispatch_rows, me_journal):
-    """Per command id: the dispatch's cluster ms (the tap row's at_ms is the egress header timestamp, the cluster time of
-    the log entry that minted the dispatch, CP:2183-2191, 2398-2400) to the ME's first record-3 ``timestamp`` (ME cluster
-    ms, one host). RELEASE_ID rows repeat a create's id after its outcome and are excluded (they made an earlier run's
-    41 percent negative differences); backfilled rows (seq null) have no dispatch time."""
+    """Per command id: the dispatch's core cluster time (the tap row's at_us is the egress header timestamp, the cluster
+    time of the log entry that minted the dispatch, epoch microseconds, CP:2183-2191, 2398-2400) to the ME's first record-3
+    ``cluster_time_us`` (ME cluster time, epoch microseconds, one host); ``ms`` is the difference in milliseconds.
+    RELEASE_ID rows repeat a create's id after its outcome and are excluded (they made an earlier run's 41 percent
+    negative differences); backfilled rows (seq null) have no dispatch time."""
     first = {}
     for e in me_journal:
-        if e['type'] == 'outcome' and e.get('timestamp') is not None:
-            first.setdefault((e['command_id_high'], e['command_id_low']), e['timestamp'])
+        if e['type'] == 'outcome' and e.get('cluster_time_us') is not None:
+            first.setdefault((e['command_id_high'], e['command_id_low']), e['cluster_time_us'])
     table = []
     for row in dispatch_rows:
-        if row.get('kind') == RELEASE_KIND or row.get('seq') is None or row.get('at_ms') is None:
+        if row.get('kind') == RELEASE_KIND or row.get('seq') is None or row.get('at_us') is None:
             continue
         key = (row['id_high'], row['id_low'])
         if key in first:
-            table.append({'seq': row['seq'], 'id': list(key), 'dispatch_ms': row['at_ms'], 'first_apply_ms': first[key],
-                          'ms': first[key] - row['at_ms']})
+            table.append({'seq': row['seq'], 'id': list(key), 'dispatch_us': row['at_us'], 'first_apply_us': first[key],
+                          'ms': (first[key] - row['at_us']) / 1000})
     return table
 
 
 def window_summaries(table, windows):
-    """``windows``: {name: [(lo_ms, hi_ms), ...]} half-open on the dispatch ms; a summary per name over the union."""
+    """``windows``: {name: [(lo_ms, hi_ms), ...]} half-open on the dispatch time in epoch ms (the dispatch's epoch
+    microseconds / 1000); a summary per name over the union."""
     out = {}
     for name, spans in windows.items():
-        out[name] = lat_summary([r['ms'] for r in table if any(lo <= r['dispatch_ms'] < hi for lo, hi in spans)])
+        out[name] = lat_summary([r['ms'] for r in table if any(lo <= r['dispatch_us'] / 1000 < hi for lo, hi in spans)])
     return out
 
 
@@ -1153,8 +1155,8 @@ def line_dup_outcomes(w):
         if first is None or last is None:
             out[name] = {'duplicates': None, 'dispatches': None, 'expected': None}
             continue
-        dispatched = sum(1 for r in w['tap_dispatch'] if r.get('kind') != RELEASE_KIND and r.get('at_ms') is not None
-                         and first[0] * 1000 <= r['at_ms'] < last[0] * 1000)
+        dispatched = sum(1 for r in w['tap_dispatch'] if r.get('kind') != RELEASE_KIND and r.get('at_us') is not None
+                         and first[0] * 1_000_000 <= r['at_us'] < last[0] * 1_000_000)
         out[name] = {'duplicates': last[1] - first[1], 'dispatches': dispatched, 'expected': (w.get('n', 2) - 1) * dispatched,
                      'span_s': [round(first[0] - t0, 3), round(last[0] - t0, 3)]}
     if any(v['duplicates'] is None for v in out.values()):     # no sampler row at a window edge
@@ -1325,8 +1327,8 @@ def line_ring_outlived_thaw(w):
         heal = r.get('heal') or {}
         hw = heal.get('witness') or {}
         thaw = (r.get('witness') or {}).get('thaw_ms')
-        tapped = [d['seq'] for d in w['tap_dispatch'] if d.get('seq') is not None and d.get('at_ms') is not None
-                  and thaw is not None and d['at_ms'] <= thaw]
+        tapped = [d['seq'] for d in w['tap_dispatch'] if d.get('seq') is not None and d.get('at_us') is not None
+                  and thaw is not None and d['at_us'] <= thaw * 1_000]
         reconnect = hw.get('reconnect_delta_by_cluster') or {}
         after, before = hw.get('last_sent_after'), (r.get('witness') or {}).get('last_sent_before')
         ok = heal.get('branch') == 'none' and all(reconnect.get(c) == 0 for c in ('core', 'me')) and after is not None \

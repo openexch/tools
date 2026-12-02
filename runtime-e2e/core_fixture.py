@@ -34,7 +34,9 @@ import journal_decode
 ENGINE_COMMON = {'CLUSTER_PORT_STRIDE': '100', 'BASE_DIR': '/data/state', 'TRANSPORT_DRIVER_MODE': 'embedded',
                  'TRANSPORT_IDLE_MODE': 'backoff', 'TRANSPORT_TERM_LENGTH': '1m', 'TRANSPORT_LOG_TERM_LENGTH': '1m',
                  'TRANSPORT_SNAPSHOT_TERM_LENGTH': '1m', 'MATCH_ENGINE_BOOK_CAPACITY': '4096',
-                 'SNAPSHOT_LOG_BYTES': '1073741824', 'SNAPSHOT_INTERVAL_MINUTES': '5'}
+                 'SNAPSHOT_LOG_BYTES': '1073741824', 'SNAPSHOT_INTERVAL_MINUTES': '5',
+                 # cluster-kit 0.1.43: the consensus clock's unit, required (no default), exactly us
+                 'CLUSTER_TIME_UNIT': 'us'}
 # The staged aeronmd deletes its dir on start and shutdown so that a restart of a killed
 # container (the tmpfs /dev/shm survives a kill) never attaches the new process to the dead driver's cnc.dat.
 DRIVER_ENV = {'AERON_DIR_DELETE_ON_START': '1', 'AERON_DIR_DELETE_ON_SHUTDOWN': '1'}
@@ -830,6 +832,7 @@ class CoreFixture(Fixture):
                'TRANSPORT_LOG_TERM_LENGTH': ENGINE_COMMON['TRANSPORT_LOG_TERM_LENGTH'],
                'ARCHIVE_SEGMENT_LENGTH': ARCHIVE_SEGMENT_LENGTH_SETTING,
                'TRANSPORT_IDLE_MODE': ENGINE_COMMON['TRANSPORT_IDLE_MODE'], 'TRANSPORT_DRIVER_MODE': 'embedded',
+               'CLUSTER_TIME_UNIT': ENGINE_COMMON['CLUSTER_TIME_UNIT'],
                'CORE_AUTH_CREDENTIAL': self.keys.credential('shadow0', 'ae')}
         env.update(core_contracts.REPLICA_KINDS.get(self.m.get('manifest_kind'), {}).get('replica', {}))
         if self.engine_driver() == 'external':
@@ -1177,7 +1180,6 @@ class CoreFixture(Fixture):
                 for slot in sorted(core_contracts.GATEWAY_SLOTS):
                     self.slots[slot] = {'state': 'NOT_STARTED', 'reason': 'bare boot: no CoreConfig, a gateway is never ready'}
             else:
-                self.core_behavior_step()
                 self.start_gateway_slots()
                 boot['phases']['gateway_slots_ns'] = time.time_ns()
                 if self.projection_slots and not getattr(self, 'projection_deferred', False):
@@ -1389,8 +1391,8 @@ class CoreFixture(Fixture):
             raise Inconclusive('the core genesis binds the ME epoch through a bridge; both bridge slots are empty')
 
     def core_genesis(self, plan):
-        """Step 7: CoreConfig 1 -> 2 -> 3, OPEN GLOBAL retried until the bridge binds the epoch. users = 0: no
-        fire-and-forget deposits (T1C:269-281); the oracle-grade funding is step 9."""
+        """Step 7: the genesis CoreConfig 1 ADOPTed at behaviour 4 (the pinned ItCoreDriver), OPEN GLOBAL retried until the
+        bridge binds the epoch. users = 0: no fire-and-forget deposits (T1C:269-281); the oracle-grade funding is step 9."""
         self._driver('t1_core_driver', 'ItCoreDriver', 'genesis', PROBE_AERON_DIR, self._ingress('ae'),
                      self.genesis_id(self.life('core')), plan.get('ledger_capacity', 100_000), 0, 'via-bridge')
 
@@ -1401,11 +1403,13 @@ class CoreFixture(Fixture):
         return t1_market_rows(Path(self.m['t1_core_driver']['source_path']).read_text())
 
     def core_config(self, version, genesis_id=None):
-        """One CoreConfig through ``CoreProbe core-config`` on the ADMIN principal, with the values the
-        genesis driver sends (configVersion = behaviorVersion = version, the genesisId, its market rows), so a later driver run
-        meets an equal record (DUPLICATE). Returns [version, AdminAck result name]."""
+        """One CoreConfig through ``CoreProbe core-config`` on the ADMIN principal, with the genesisId and the market rows
+        the genesis driver sends, configVersion = behaviorVersion = version and the wire ceiling of money schema 11
+        (core_contracts.CORE_MAX_WIRE_VERSION). Returns [version, AdminAck result name]. The core runs behaviour 4 only:
+        it refuses a version below 4 sent as its behaviour (the X-A2 partial genesis of the ladder 1 -> 2 -> 3)."""
         gid = genesis_id or self.genesis_id(self.life('core'))
-        meaning, reply = self.core('core-config', 'probe-admin', version=version, behavior=version, genesis=gid, **self.t1_market())
+        meaning, reply = self.core('core-config', 'probe-admin', version=version, behavior=version, genesis=gid,
+                                   wire=core_contracts.CORE_MAX_WIRE_VERSION, **self.t1_market())
         acks = [r for r in (reply or {}).get('replies') or [] if r.get('t') == 'AdminAck']
         if not acks:
             raise Inconclusive(f'CoreConfig {version}: no AdminAck ({meaning})')
@@ -1756,21 +1760,6 @@ class CoreFixture(Fixture):
             self.registry['gateway_faucet_caps'] = {str(k): v for k, v in caps.items()}
             self.save()
         return dict(caps)
-
-    def core_behavior_step(self):
-        """A gateway kind runs the core at its kind's behaviour version (default 4: a create's requestId lookup runs before
-        the gate, so a stored acceptance is answered again under a closed gate). The genesis ladder ends at 3; the step to 4
-        is one more CoreConfig with the same tables, taken with the gate open (CoreConfigStateMachine: no precondition).
-        Recorded with the core's answer; a kind that names 3 stays there (the control of the stored-acceptance rule)."""
-        spec = core_contracts.GATEWAY_KINDS.get(self.m.get('manifest_kind')) or {}
-        target = spec.get('behavior', core_contracts.GATEWAY_CORE_BEHAVIOR)
-        steps = [self.core_config(v) for v in range(4, target + 1)]
-        bad = [r for r in steps if r[1] != 'ACCEPTED']
-        self.registry['core_behavior'] = {'target': target, 'steps': steps}
-        self.save()
-        if bad:
-            raise Inconclusive(f'core behaviour step refused: {bad}')
-        return steps
 
     def gateway_users(self):
         """The users whose API keys the gateway and stream slots load (GATEWAY_API_KEYS_FILE): the drill's, set before

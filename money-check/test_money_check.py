@@ -998,7 +998,8 @@ def pg_bin():
 
 @unittest.skipUnless(os.environ.get("MONEY_CHECK_CORE_MIGRATIONS") and pg_bin(),
                      "set MONEY_CHECK_CORE_MIGRATIONS to the core repository's core-projector/src/main/resources/"
-                     "db/migration (with the retention migration) and have PostgreSQL server binaries")
+                     "db/migration (V001 to V005: the retention functions in microseconds) and have PostgreSQL server "
+                     "binaries")
 class PrunedMoneyHistoryOnPostgres(unittest.TestCase):
     """On a real server with the core's own migrations: conservation is computed from a seeded money history, age
     retention deletes most of it with the schema's own function, and conservation is computed again: the same funding,
@@ -1027,14 +1028,15 @@ class PrunedMoneyHistoryOnPostgres(unittest.TestCase):
         for name in sorted(n for n in os.listdir(migrations) if n.startswith("V") and n.endswith(".sql")):
             self.sh([self.psql_bin, self.dsn, "-X", "-q", "-1", "-v", "ON_ERROR_STOP=1", "-f", os.path.join(migrations, name)])
         # 1..5 are sixty days old (three deposits, a withdrawal, a settle), 6 and 7 an hour (a deposit, a withdrawal)
-        old = "(extract(epoch FROM now() - interval '60 days') * 1000)::bigint"
-        new = "(extract(epoch FROM now() - interval '1 hour') * 1000)::bigint"
+        old = "(extract(epoch FROM now() - interval '60 days') * 1000000)::bigint"
+        new = "(extract(epoch FROM now() - interval '1 hour') * 1000000)::bigint"
         self.sql(f"""
-INSERT INTO money_journal (journal_seq, log_position, movement_type, cluster_time_ms, user_id, asset_id, amount, balance_after) VALUES
-  (1, 100, 2, {old}, 1, 0, {700 * M}, {700 * M}), (2, 200, 2, {old}, 2, 1, {10 * M}, {10 * M}),
-  (3, 300, 2, {old}, 1, 0, {400 * M}, {1100 * M}), (4, 400, 3, {old}, 1, 0, {100 * M}, {1000 * M}),
-  (6, 600, 2, {new}, 1, 0, {5 * M}, {1005 * M}), (7, 700, 3, {new}, 1, 0, {5 * M}, {1000 * M});
-INSERT INTO money_journal (journal_seq, log_position, movement_type, cluster_time_ms, trade_id, market_id, price, quantity,
+INSERT INTO money_journal (journal_seq, log_position, movement_type, cluster_time_us, user_id, asset_id, amount, balance_after,
+  request_id_high, request_id_low) VALUES
+  (1, 100, 2, {old}, 1, 0, {700 * M}, {700 * M}, 0, 1), (2, 200, 2, {old}, 2, 1, {10 * M}, {10 * M}, 0, 2),
+  (3, 300, 2, {old}, 1, 0, {400 * M}, {1100 * M}, 0, 3), (4, 400, 3, {old}, 1, 0, {100 * M}, {1000 * M}, 0, 4),
+  (6, 600, 2, {new}, 1, 0, {5 * M}, {1005 * M}, 0, 6), (7, 700, 3, {new}, 1, 0, {5 * M}, {1000 * M}, 0, 7);
+INSERT INTO money_journal (journal_seq, log_position, movement_type, cluster_time_us, trade_id, market_id, price, quantity,
   buyer_user_id, seller_user_id, taker_is_buy) VALUES (5, 500, 4, {old}, 9, 1, {M}, {M}, 1, 2, true);
 INSERT INTO money_journal_leg (journal_seq, leg_no, user_id, asset_id, asset_role, balance_after, delta) VALUES
   (1, 0, 1, 0, NULL, 1, NULL), (2, 0, 2, 1, NULL, 1, NULL), (3, 0, 1, 0, NULL, 1, NULL), (4, 0, 1, 0, NULL, 1, NULL),
@@ -1065,12 +1067,12 @@ INSERT INTO money_journal_leg (journal_seq, leg_no, user_id, asset_id, asset_rol
         self.assertEqual((code, check["status"]), (0, "PASS"), json.dumps(check))
         self.assertEqual(before, ({0: 1105 * M, 1: 10 * M}, {0: 105 * M}, 7, None))
         self.assertNotIn("note", check)
-        cutoff = "(extract(epoch FROM now() - interval '1 day') * 1000)::bigint"
+        cutoff = "(extract(epoch FROM now() - interval '1 day') * 1000000)::bigint"
         # in two batches, the check run between them and after them
-        self.assertEqual(self.sql(f"SELECT journal_deleted || '/' || legs_deleted FROM money_history_prune_v1({cutoff}, 2)"), "2/2")
+        self.assertEqual(self.sql(f"SELECT journal_deleted || '/' || legs_deleted FROM money_history_prune_v2({cutoff}, 2)"), "2/2")
         middle, code, check = self.conservation()
         self.assertEqual((code, check["status"], middle[:3]), (0, "PASS", before[:3]), json.dumps(check))
-        self.assertEqual(self.sql(f"SELECT journal_deleted || '/' || legs_deleted FROM money_history_prune_v1({cutoff}, 100)"), "3/6")
+        self.assertEqual(self.sql(f"SELECT journal_deleted || '/' || legs_deleted FROM money_history_prune_v2({cutoff}, 100)"), "3/6")
         self.assertEqual(self.sql("SELECT string_agg(journal_seq::text, ',' ORDER BY journal_seq) FROM money_journal"), "6,7")
         after, code, check = self.conservation()
         self.assertEqual((code, check["status"]), (0, "PASS"), json.dumps(check))
@@ -1086,8 +1088,8 @@ INSERT INTO money_journal_leg (journal_seq, leg_no, user_id, asset_id, asset_rol
               "control without the totals: FAIL, gaps", sorted((d["assetId"], d["gap"]) for d in check["drifts"]))
 
     def test_totals_with_a_reset_mark_are_not_judged(self):
-        cutoff = "(extract(epoch FROM now() - interval '1 day') * 1000)::bigint"
-        self.sql(f"SELECT * FROM money_history_prune_v1({cutoff}, 100)")
+        cutoff = "(extract(epoch FROM now() - interval '1 day') * 1000000)::bigint"
+        self.sql(f"SELECT * FROM money_history_prune_v2({cutoff}, 100)")
         self.assertEqual(self.conservation()[1], 0)
         self.sql("UPDATE money_journal_pruned SET through_seq = 0")           # by hand: totals left, the mark gone
         funding, code, check = self.conservation()
@@ -1103,8 +1105,8 @@ INSERT INTO money_journal_leg (journal_seq, leg_no, user_id, asset_id, asset_rol
         self.sql("DELETE FROM money_journal_leg WHERE journal_seq <= 2; DELETE FROM money_journal WHERE journal_seq <= 2")
         _, code, check = self.conservation()
         self.assertEqual((code, check["status"]), (2, "FAIL"))      # before the adoption nothing says rows are gone
-        cutoff = "(extract(epoch FROM now() - interval '1 day') * 1000)::bigint"
-        self.assertEqual(self.sql(f"SELECT adopted_through FROM money_history_adopt_v1({cutoff})"), "2")
+        cutoff = "(extract(epoch FROM now() - interval '1 day') * 1000000)::bigint"
+        self.assertEqual(self.sql(f"SELECT adopted_through FROM money_history_adopt_v2({cutoff})"), "2")
         funding, code, check = self.conservation()
         self.assertEqual((code, check["status"]), (4, "INDETERMINATE"))
         self.assertEqual(funding[3]["totals_unknown_through"], 2)

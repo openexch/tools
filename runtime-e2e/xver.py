@@ -1204,7 +1204,7 @@ def _gate_rows(f):
         except ValueError:
             continue
         if e.get('tap') == 'admission' and e['row'].get('market') == 0:
-            rows.append([e['row']['state'], e['row']['reason'], e['row'].get('at_ms')])
+            rows.append([e['row']['state'], e['row']['reason'], e['row'].get('at_us')])
     return rows
 
 
@@ -1295,7 +1295,7 @@ def run_x7(manifest, out, s, wiped=False):
         driver = _core_driver(f)
         _note(out, ev='driver', exit=driver['exit'], text=driver['out'][-600:])
         gate_rows = _gate_rows(f)
-        halt_at = next((g[2] for g in gate_rows if g[1] == 'BRIDGE_HALT'), None)
+        halt_at_us = next((g[2] for g in gate_rows if g[1] == 'BRIDGE_HALT'), None)
         money = [_money(f)]
         sent_ms = time.time_ns() // 1_000_000        # The send time, taken before the send
         order_meaning, order_reply = f.core('create', 'probe-gateway', user=990002, market=1, side='BUY', type='LIMIT', tif='GTC',
@@ -1328,7 +1328,7 @@ def run_x7(manifest, out, s, wiped=False):
         obs = {'samples': samples, 'sample_s': sample_s, 'money': money, 'gate_rows': [g[:2] for g in _gate_rows(f)],
                'bridge_logs': {b: _strip_stamps(_docker_logs(f, b)) for b in ('bridge0', 'bridge1')}, 'driver': driver,
                'probe_order': {'meaning': order_meaning, 'reply': order_reply,
-                               'after_bridge_halt': halt_at is not None and sent_ms > halt_at},
+                               'after_bridge_halt': halt_at_us is not None and sent_ms * 1_000 > halt_at_us},
                'probe_deposit': {'meaning': deposit_meaning}, 'last_feedhalt_ack_ns': acks,
                'tap_alive_after_sampling': tap_alive}
         (Path(out) / 'x7-observations.json').write_text(json.dumps(obs, indent=1, default=str) + '\n')

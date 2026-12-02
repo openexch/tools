@@ -105,7 +105,7 @@ HISTORY_READER_GROUP = 'oe_history_reader'
 # The money database's read group of the balance movements view (core-projector V002 grants SELECT on the view to it and
 # creates it only when the migrating role may create roles; like the console, the fixture creates it first, NOLOGIN)
 MONEY_READER_GROUP = 'oe_money_reader'
-# The group that holds EXECUTE on the schemas' own age deletes (the core projector's money_history_prune_v1); the
+# The group that holds EXECUTE on the schemas' own age deletes (the core projector's money_history_prune_v2); the
 # retention role is its member. A schema file grants to it and cannot create it (its login has no CREATEROLE)
 HISTORY_PRUNER_GROUP = 'oe_history_pruner'
 HISTORY_READER_LOGIN = GATEWAY_LOGIN
@@ -183,8 +183,8 @@ TABLE_OWNERS = {
     'r01_money': {'tables': {t: MONEY_PROJECTOR_LOGIN for t in ('money_journal', 'money_journal_leg', 'money_market_asset',
                                                                 'money_journal_pruned', 'money_journal_pruned_totals')},
                   'optional': ['money_journal_pruned', 'money_journal_pruned_totals'],
-                  'views': {v: MONEY_PROJECTOR_LOGIN for v in ('money_journal_leg_asset', 'gateway_balance_movements_v1')},
-                  'view_readers': {'money_journal_leg_asset': [], 'gateway_balance_movements_v1': [MONEY_READER_GROUP]},
+                  'views': {v: MONEY_PROJECTOR_LOGIN for v in ('money_journal_leg_asset', 'gateway_balance_movements_v2')},
+                  'view_readers': {'money_journal_leg_asset': [], 'gateway_balance_movements_v2': [MONEY_READER_GROUP]},
                   'retention': True, 'retention_tables': ['money_journal', 'money_journal_leg']},
     'r01_gateway': {'tables': {t: HISTORY_PROJECTOR_LOGIN for t in _PROJECTION_TABLES},
                     'views': {v: HISTORY_PROJECTOR_LOGIN for v in _PROJECTION_VIEWS},
@@ -307,6 +307,8 @@ PROCESS_ENV = {
     'CLUSTER_PORT_STRIDE', 'BASE_DIR', 'TRANSPORT_DRIVER_MODE', 'TRANSPORT_IDLE_MODE', 'TRANSPORT_TERM_LENGTH',
     'TRANSPORT_LOG_TERM_LENGTH', 'TRANSPORT_SNAPSHOT_TERM_LENGTH', 'MATCH_ENGINE_BOOK_CAPACITY', 'SNAPSHOT_LOG_BYTES',
     'SNAPSHOT_INTERVAL_MINUTES', 'CLUSTER_NODE', 'CLUSTER_ADDRESSES', 'CLUSTER_PORT_BASE', 'METRICS_PORT',
+    # cluster-kit 0.1.43: the cluster time unit, required on every member and the replica, exactly us
+    'CLUSTER_TIME_UNIT',
     'SETTLEMENT_JOURNAL_ENABLED', 'SETTLEMENT_JOURNAL_DIR', 'SETTLEMENT_JOURNAL_ARCHIVE_BIND', 'CORE_NODE_PORT',
     'CORE_AUTH_KEYS', 'CORE_AUTH_CREDENTIAL',
     # The ME builds its engine config from the replicated EngineConfig record, not from env knobs (RUN:158)
@@ -606,11 +608,9 @@ GATEWAY_KINDS = {
                                 'slots': {'gw0': 'gateway_stub', 'gw1': 'gateway_stub', 'st0': None, 'st1': None}},
 }
 # The control kinds of the five drills: ``control`` names the scenario whose line must fail, ``control_text`` overrides
-# the scenario's text (gateway_drills.CONTROL_TEXT), ``drill`` sets drill sizes (gateway_drills.SETTINGS names) and
-# ``behavior`` the core behaviour version (default GATEWAY_CORE_BEHAVIOR).
+# the scenario's text (gateway_drills.CONTROL_TEXT) and ``drill`` sets drill sizes (gateway_drills.SETTINGS names). The
+# core runs behaviour 4 only (its genesis CoreConfig), so no kind sets a core behaviour.
 #   gw-freshkey(-ext)          gateway-kill-restart: gw0 mints a fresh request id per attempt (GW_NC_FRESH_KEY)
-#   gw-b3                      gateway-kill-restart: the core left at behaviour 3, where the gate is checked before the
-#                              requestId lookup, so a stored acceptance sent again under a closed gate is refused
 #   gw-slow-ceiling16m         stream-slow-consumer: the egress ceiling left at the core's 16 MiB; the drill's own line
 #                              closed_at_ceiling (added on every kind that lowers the ceiling) fails on its text: the
 #                              session closes through a failed offer (discard_closed), not at the ceiling
@@ -620,12 +620,12 @@ GATEWAY_KINDS = {
 #   gw-tick-nofwd              tick-live-path: the forwarders stopped before the pass leg
 #   gw-noreoffer               gateway-kill-restart: a re-offered unkeyed cancel answered by its reject
 #   gw-noassetcheck            fill-visibility-core: a deposit of an unknown assetId sent to the core, which drops it
-GATEWAY_CORE_BEHAVIOR = 4
+# The wire ceiling a CoreConfig carries (money schema 11; the genesis record, CoreConfig 1 ADOPTed at behaviour 4, the
+# only behaviour the core runs, carries it too)
+CORE_MAX_WIRE_VERSION = 11
 GATEWAY_KINDS.update({
     'gw-freshkey': dict(GATEWAY_KINDS['gw-freshkey'], control='gateway-kill-restart'),
     'gw-freshkey-ext': dict(GATEWAY_KINDS['gw-freshkey-ext'], control='gateway-kill-restart'),
-    'gw-b3': {'driver': 'embedded', 'slots': dict(_ALL), 'core_jvm': {}, 'behavior': 3, 'control': 'gateway-kill-restart',
-              'control_text': 'stored acceptance answered ADMISSION_CLOSED'},
     'gw-slow-ceiling16m': {'driver': 'embedded', 'slots': dict(_ALL), 'core_jvm': {}, 'control': 'stream-slow-consumer',
                            'control_text': 'slow session not closed at the egress ceiling'},
     'gw-timeout-shortfreeze': {'driver': 'embedded', 'slots': dict(_ALL), 'core_jvm': {}, 'control': 'gateway-session-timeout',

@@ -38,7 +38,7 @@ type Trade struct {
 	Quantity   float64
 	TradeCount int64
 	Side       string // BUY | SELL
-	Timestamp  int64
+	Timestamp  int64  // epoch microseconds: the ME journal's clusterTimeUs
 }
 
 // Frame is a decoded frame. Only the fields of its Type are set.

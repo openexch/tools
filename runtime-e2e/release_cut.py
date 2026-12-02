@@ -26,7 +26,7 @@ refuses, 0 when none does. The rules:
   K5  a retired artifact (core-bridge or assets-bridge, oms-app, match-gateway) in a core-topology manifest, as a product
       artifact, a staged file or a process; the cut's ``tools`` block is the one place the core-bridge jar may appear, as
       the CoreDump command-line tool (``money-check --store core``), which no fixture slot or nightly entry ever runs
-  K6  a genesis block with ME behaviour != 2, maxWireVersion != 12, a core sequence other than 1 -> 2 -> 3, two genesisId values,
+  K6  a genesis block with ME behaviour != 2, maxWireVersion != 13, a core sequence other than the one CoreConfig 1, two genesisId values,
       or a constant genesisId in a product kind
   K7  a driver profile value other than external or embedded, or a prod profile with an embedded process
   K8  a substrate block whose Aeron versions differ
@@ -732,12 +732,13 @@ def check_cut(m, rules=RULES, cls=None, old_pins=None):
     _unknown(f, 'genesis.core', core, CORE_GENESIS_KEYS)
     if me.get('behaviorVersion') != 2:
         f.add('K6', f'genesis.me.behaviorVersion must be 2, got {me.get("behaviorVersion")!r}')
-    if me.get('maxWireVersion') != 12:
-        f.add('K6', f'genesis.me.maxWireVersion must be 12, got {me.get("maxWireVersion")!r}')
+    if me.get('maxWireVersion') != 13:
+        f.add('K6', f'genesis.me.maxWireVersion must be 13, got {me.get("maxWireVersion")!r}')
     if me.get('configVersion') != 1:
         f.add('K6', f'genesis.me.configVersion must be 1, got {me.get("configVersion")!r}')
-    if core.get('configVersions') != [1, 2, 3]:
-        f.add('K6', f'genesis.core.configVersions must be 1 -> 2 -> 3, got {core.get("configVersions")!r}')
+    if core.get('configVersions') != [1]:
+        f.add('K6', f'genesis.core.configVersions must be [1] (the one genesis CoreConfig, behaviour 4), got '
+                    f'{core.get("configVersions")!r}')
     ids = {me.get('genesisId'), core.get('genesisId')}
     if len(ids) != 1:
         f.add('K6', 'genesis: two different genesisId values ' + ', '.join(map(repr, sorted(ids, key=repr))))
@@ -1052,7 +1053,7 @@ AERON_DRIVER_FILES = ('aeronmd', 'libaeron_driver.so', 'libaeron.so')
 GO_TOOLS = {'market-sim': 'market-sim', 'obs-sampler': 'obs-sampler'}
 # arm64 binaries a publish job ships that a cut of an older layout does not list: accepted with their repo's rule, not
 # required (rc2-cut/5 lists oe-marketdata and ct-genesis, which makes them required through the cut's own artifacts)
-SIBLING_PUBLISHED = {'oe-marketdata': 'gateway', 'ct-genesis': 'cluster-tools', 'switch-behavior': 'cluster-tools'}
+SIBLING_PUBLISHED = {'oe-marketdata': 'gateway', 'ct-genesis': 'cluster-tools'}
 SIBLING_DERIVE = 'arm64 set does not derive from the cut: {}'
 SIBLING_GO_REPRO = 'go build is not reproducible: {}'
 
@@ -1597,15 +1598,15 @@ def projection_rows(f):
 
 ADMIN_RESULTS = {0: 'ACCEPTED', 1: 'DUPLICATE', 2: 'REJECTED', 3: 'ADOPTED', 4: 'STALE'}
 CONFIG_OK = {'ACCEPTED', 'DUPLICATE', 'ADOPTED'}
-# The genesis ladder: every genesis run takes CoreConfig 1, 2 and 3. A version past it is a per-kind behaviour step
-# taken after the genesis (a gateway kind's step to its behaviour version), never a genesis invariant.
-GENESIS_LADDER = (1, 2, 3)
+# The genesis record: every genesis run takes one CoreConfig, configVersion 1 ADOPTed at behaviour 4 (the only behaviour
+# the core runs; cluster-tools ct-genesis and ItCoreDriver send it). A later version is never a genesis invariant.
+GENESIS_LADDER = (1,)
 ME_JOURNAL_SCHEMA = Path(__file__).resolve().parent / 'schemas' / 'me-journal-schema-4.xml'
 SOURCES = {'me_genesis_id': 'ME journal record 5 (JournalProbe dump)',
            'core_genesis_id': 'AE log recordings, CoreConfig frames (release_cut.genesis_reader)',
            'core_bound_epoch': 'money-dump meEpoch (CoreProbe)'}
 STATUS_ORDER = ['OK', 'INCOMPLETE', 'ABORTED', 'REFUSED']
-DOWNGRADE_BOUNDARY = ('after this record no ME behaviour 1, no pre-cut jar, no older core jar and no tag member may run on this state; '
+DOWNGRADE_BOUNDARY = ('after this record no ME behaviour other than 2, no core behaviour other than 4, no pre-cut jar, no older core jar and no tag member may run on this state; '
                       'row 04 refused by measurement, rows 02, 11, 41, 52 unsupported, not measured, '
                       'guarded (test_release_cut GuardedRowRedTest, AuditTest.test_guarded_rows_name_the_foreign_member)')
 
@@ -1635,7 +1636,10 @@ def _jsonl(path, rec):
     return rows
 
 
-def _decode_record5(lines, message, order):
+def _decode_record5(lines, schema):
+    """The first record 5 of a JournalProbe dump, decoded by the pinned ME journal schema: a frame of another schema
+    version is refused (``{'error': ...}``), never read with this version's layout."""
+    import sbe_layout
     for line in lines:
         try:
             row = json.loads(line)
@@ -1647,7 +1651,10 @@ def _decode_record5(lines, message, order):
         import struct
         _, template, schema_id, _ = struct.unpack_from('<HHHH', data, 0)
         if template == 5:
-            values = {f.name: f.decode(data, 8, order) for f in message.fields}
+            try:
+                _, values = schema.decode(data)
+            except sbe_layout.SchemaError as error:
+                return {'error': str(error)}
             return {'journal_seq': values['journalSeq'], 'me_epoch': values['meEpoch'], 'behavior_version': values['behaviorVersion'],
                     'ledger_capacity': values['ledgerCapacity'], 'max_wire_version': values['maxWireVersion'],
                     'decision': values['decision'], 'position': row.get('position'), 'source': row.get('source')}
@@ -1681,8 +1688,8 @@ INVARIANTS = (('me', 'record5', 'behavior_version'), ('me', 'record5', 'max_wire
 
 def check_record_set(records):
     """Activation step 7: a genesisId that repeats across genesis runs is a refused record; the invariant fields
-    (behaviour 2, maxWireVersion 12, journalSeq 1 FRESH, the CoreConfig 1-2-3 acceptance, the gate transition) are equal.
-    A CoreConfig past the genesis ladder is a per-kind behaviour step and stays out of the comparison."""
+    (behaviour 2, maxWireVersion 13, journalSeq 1 FRESH, the genesis CoreConfig 1 acceptance, the gate transition) are equal.
+    A CoreConfig past the genesis record stays out of the comparison."""
     seen, out = {}, []
     records = [r for r in records if r.get('record_kind', 'final') == 'final']
     for i, record in enumerate(records):
@@ -1792,7 +1799,6 @@ def activation_record(run_dir, journal_schema=None, state_root=None, audit=None,
             rec.say('REFUSED', f'run evidence missing: {audit_path}')
     # ---- ME record 5 (JournalProbe dumps: the first successful dump of each member)
     schema = sbe_layout.load(journal_schema or ME_JOURNAL_SCHEMA)
-    message = schema.messages[5]
     record5, me_files = {}, []
     me_commands = [c for _, c in _rows_in(commands, _life_window(owner, life, 'me', 'commands', rec))]
     core_window_commands = [c for _, c in _rows_in(commands, _life_window(owner, life, 'core', 'commands', rec))]
@@ -1812,7 +1818,10 @@ def activation_record(run_dir, journal_schema=None, state_root=None, audit=None,
         if not log.is_file():
             rec.say('REFUSED', f'run evidence missing: {log}')
             continue
-        r5 = _decode_record5(log.read_text().splitlines(), message, schema.order)
+        r5 = _decode_record5(log.read_text().splitlines(), schema)
+        if r5 is not None and 'error' in r5:
+            rec.say('REFUSED', f'ME record 5 on {hit.group(1)}: {r5["error"]}')
+            continue
         if r5 is not None:
             record5[hit.group(1)] = r5
             me_files.append(str(log))
@@ -1831,8 +1840,8 @@ def activation_record(run_dir, journal_schema=None, state_root=None, audit=None,
         for member, r in sorted(record5.items()):
             if r['behavior_version'] != 2:
                 rec.say('REFUSED', f'ME record 5 on {member}: behaviorVersion {r["behavior_version"]}, the activation needs 2')
-            if r['max_wire_version'] != 12:
-                rec.say('REFUSED', f'ME record 5 on {member}: maxWireVersion {r["max_wire_version"]}, the activation needs 12')
+            if r['max_wire_version'] != 13:
+                rec.say('REFUSED', f'ME record 5 on {member}: maxWireVersion {r["max_wire_version"]}, the activation needs 13')
             if r['journal_seq'] != 1 or r['decision'] != 'FRESH':
                 rec.say('REFUSED', f'ME record 5 on {member}: journalSeq {r["journal_seq"]} decision {r["decision"]}, want 1 FRESH')
             if want_capacity is not None and r['ledger_capacity'] != want_capacity:
@@ -1952,7 +1961,7 @@ def activation_record(run_dir, journal_schema=None, state_root=None, audit=None,
         if row.get('tap') == 'admission' and (row.get('row') or {}).get('market') == 0:
             g = [row['row']['state'], row['row']['reason'], row['row'].get('log_position')]
             if not gate or gate[-1][:2] != g[:2]:
-                gate.append(g + [row['row'].get('at_ms')])
+                gate.append(g + [row['row'].get('at_us')])
     out['gate'] = [g[:3] for g in gate]
     opened = next((g for g in gate if g[:2] == ['OPEN', 'ADMIN']), None)
     if not gate or gate[0][:2] != ['SUSPENDED', 'GENESIS']:
@@ -1969,7 +1978,7 @@ def activation_record(run_dir, journal_schema=None, state_root=None, audit=None,
     except Exception as error:
         rec.say('INCOMPLETE' if 'missing' in str(error) else 'REFUSED', f'phase order: {error}')
     if opened is not None and phases.get('forwarders_ready_ns') and opened[3] is not None \
-            and phases['forwarders_ready_ns'] < opened[3] * 1_000_000:
+            and phases['forwarders_ready_ns'] < opened[3] * 1_000:
         rec.say('REFUSED', 'forwarders ready before the gate opened (the fixture order starts them last, CF:46-47)')
     # ---- audit and members_up
     if audit is not None:

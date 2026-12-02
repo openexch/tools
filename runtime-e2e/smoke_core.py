@@ -638,7 +638,6 @@ class CriticalPathDrill(GatewayDrill):
         (self.probe_dir / 'gw-keys.json').write_text(json.dumps({str(u): k for u, k in f.keys.api_keys(sorted(users)).items()}))
         f.secret_values = f.keys.secrets() | getattr(f, 'marketdata_secrets', set())
         self.record['slots'] = {k: f.slots.get(k) for k in sorted(set(core_contracts.GATEWAY_SLOTS) | {'pj0', 'pj1', 'md0'})}
-        self.record['core_behavior'] = f.registry.get('core_behavior')
 
     def calls(self, calls, tag=None):
         """One batch of REST calls through gw0, in order (gateway_probe calls); every call joins the request log with the

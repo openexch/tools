@@ -1,5 +1,5 @@
 {
- "money_schema_version": 9,
+ "money_schema_version": 11,
  "note": "Confirmation plan of the cutover cut (confirmation.py): the union of the embedded and external night sets, the external-engine legs of the failover drills and the embedded legs of the activation cases, the gateway and projection control kinds, the cutover smoke with its controls, the red proofs, the observation drill, the market-data drills, core-boot, the kept cross-version cases and the console rollout gate. Every entry runs both engine driver modes unless its class is one-mode with a cite.",
  "rows": {
   "RC1": [
@@ -86,7 +86,6 @@
    "fill-visibility-core",
    "tick-live-path",
    "gw-freshkey",
-   "gw-b3",
    "gw-slow-ceiling16m",
    "gw-timeout-shortfreeze",
    "gw-fill-muted",
@@ -882,18 +881,6 @@
    "legs": [
     {
      "kind": "pj-nc-nostopreplay-ext"
-    }
-   ],
-   "control": true
-  },
-  {
-   "id": "gw-b3",
-   "scenario": "gateway-kill-restart",
-   "class": "one-mode",
-   "cite": "harness rule: the drills' controls run in one mode each (core_contracts.py, the gateway and projection control kinds)",
-   "legs": [
-    {
-     "kind": "gw-b3"
     }
    ],
    "control": true

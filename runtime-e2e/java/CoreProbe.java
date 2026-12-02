@@ -510,7 +510,9 @@ public final class CoreProbe {
                 .correlationId(listener.expectCorrelation = corr()).configVersion(num("version")).behaviorVersion(num("behavior"))
                 // The genesisId is explicit (the partial-genesis and finish options send the
                 // driver's id); before, the field was left unset
-                .genesisId(Long.decode(arg("genesis")));
+                .genesisId(Long.decode(arg("genesis")))
+                // money v10+: the wire ceiling the record carries (wire=, required; the core refuses one outside its range)
+                .maxWireVersion((int) num("wire"));
         final CoreConfigEncoder.MarketsEncoder m = e.marketsCount(Market.ALL.length);
         for (final Market d : Market.ALL) {
             m.next().marketId(d.marketId()).symbol(d.symbol()).baseAssetId(d.baseAsset().id()).quoteAssetId(d.quoteAsset().id())
@@ -572,7 +574,7 @@ public final class CoreProbe {
                     .side(Side.valueOf(arg("side"))).orderType(OrderType.valueOf(arg("type")))
                     .timeInForce(TimeInForce.valueOf(arg("tif"))).price(num("price")).quantity(num("qty"))
                     .budget(num("budget")).stopPrice(num("stop")).trailingDelta(num("delta")).displayQty(num("display"))
-                    .expiresAtMs(num("expires")).encodedLength();
+                    .expiresAtUs(num("expires")).encodedLength();
             case "cancel" -> length = new CancelOrderEncoder().wrapAndApplyHeader(buffer, 0, headerEncoder).correlationId(c)
                     .userId(num("user")).orderId(num("order")).requestIdHigh(num("rh")).requestIdLow(num("rl"))
                     .origClientOrderIdHigh(0).origClientOrderIdLow(0).encodedLength();
@@ -830,7 +832,7 @@ public final class CoreProbe {
                             .requestIdHigh(row.rh).requestIdLow(row.rl).marketId(row.market).side(Side.valueOf(row.side))
                             .orderType(OrderType.valueOf(row.type)).timeInForce(TimeInForce.valueOf(row.tif)).price(row.price)
                             .quantity(row.quantity).budget(row.budget).stopPrice(row.stopPrice).trailingDelta(0)
-                            .displayQty(row.displayQty).expiresAtMs(row.expires);
+                            .displayQty(row.displayQty).expiresAtUs(row.expires);
                     e.flags().clear();   // the buffer is reused across templates: never leave a stale flag byte
                     yield e.encodedLength();
                 }
@@ -1109,7 +1111,7 @@ public final class CoreProbe {
         long newPrice;
         long newQuantity;
         StoryRow target;
-        /** a02: GTD expiry relative to the send time (the absolute ms is fixed when the row is built). */
+        /** a02: GTD expiry relative to the send time in ms (the absolute expiresAtUs, epoch microseconds, is fixed when the row is built). */
         long expiresInMs;
         long scheduledNs;
         long sentNs = -1;
@@ -1829,7 +1831,7 @@ public final class CoreProbe {
                 r.rl = r.id;
             }
             if (r.expiresInMs > 0 && r.resolves == null) {
-                r.expires = scheduledNs / 1_000_000L + r.expiresInMs;
+                r.expires = scheduledNs / 1_000L + r.expiresInMs * 1_000L;   // epoch microseconds, the unit of expiresAtUs
             }
             r.scheduledNs = scheduledNs;
             rows.add(r);
@@ -2541,7 +2543,7 @@ public final class CoreProbe {
                                 + ",\"type\":" + q(o.orderType().name()) + ",\"tif\":" + q(o.timeInForce().name())
                                 + ",\"price\":" + o.price() + ",\"quantity\":" + o.quantity() + ",\"filled\":" + o.filledQty()
                                 + ",\"remaining\":" + o.remainingQty() + ",\"stop_price\":" + o.stopPrice()
-                                + ",\"display_qty\":" + o.displayQty() + ",\"expires_at_ms\":" + o.expiresAtMs()
+                                + ",\"display_qty\":" + o.displayQty() + ",\"expires_at_us\":" + o.expiresAtUs()
                                 + ",\"hold_asset\":" + o.holdAssetId() + ",\"hold_amount\":" + o.holdAmount()
                                 + ",\"me_order_id\":" + o.meOrderId() + ",\"hidden_qty\":" + o.hiddenQty()
                                 + ",\"slice_seq\":" + o.sliceSeq() + ",\"budget\":" + o.budget() + "}");
@@ -2617,7 +2619,7 @@ public final class CoreProbe {
                             rows.add(fullRows ? row.substring(0, row.length() - 1) + fullFields(e.userId(), e.marketId(),
                                     e.side().name(), e.orderType().name(), e.timeInForce().name(), e.price(), e.stopPrice(),
                                     e.lastPrice(), e.lastQty(), e.holdAssetId(), e.clientOrderIdHigh(), e.clientOrderIdLow(),
-                                    e.createdAtMs(), e.updatedAtMs(), e.meReason()) + "}" : row);
+                                    e.createdAtUs(), e.updatedAtUs(), e.meReason()) + "}" : row);
                         }
                     }
                 }
@@ -2709,7 +2711,7 @@ public final class CoreProbe {
                                 final long budget, final long at) {
             return "{\"seq\":" + seq + ",\"id_high\":" + high + ",\"id_low\":" + low + ",\"kind\":" + q(kind) + ",\"order\":"
                     + order + ",\"user\":" + user + ",\"old_leg\":" + oldLeg + ",\"market\":" + market + ",\"price\":" + price
-                    + ",\"quantity\":" + qty + ",\"budget\":" + budget + ",\"at_ms\":" + at + "}";
+                    + ",\"quantity\":" + qty + ",\"budget\":" + budget + ",\"at_us\":" + at + "}";
         }
 
         void tapRow(final int t, final long timestamp, final DirectBuffer b, final int offset) {
@@ -2748,7 +2750,7 @@ public final class CoreProbe {
                 final AdmissionStateDecoder d = new AdmissionStateDecoder().wrapAndApplyHeader(b, offset, header);
                 row = "{\"tap\":\"admission\",\"row\":{\"market\":" + d.marketId() + ",\"state\":" + q(d.gateState().name())
                         + ",\"reason\":" + q(d.gateReason().name()) + ",\"breaker\":" + (d.circuitBreaker() == BoolFlag.TRUE)
-                        + ",\"log_position\":" + d.logPosition() + ",\"at_ms\":" + d.atMs() + "}}";
+                        + ",\"log_position\":" + d.logPosition() + ",\"at_us\":" + d.atUs() + "}}";
             } else if (t == OrderFaultDecoder.TEMPLATE_ID) {
                 final OrderFaultDecoder d = new OrderFaultDecoder().wrapAndApplyHeader(b, offset, header);
                 row = "{\"tap\":\"order_fault\",\"row\":{\"kind\":" + q(d.kind().name()) + ",\"order\":" + d.orderId()
@@ -2773,13 +2775,13 @@ public final class CoreProbe {
          */
         static String fullFields(final long user, final int market, final String side, final String type, final String tif,
                                  final long price, final long stopPrice, final long lastPrice, final long lastQty,
-                                 final int holdAsset, final long clientHigh, final long clientLow, final long createdMs,
-                                 final long updatedMs, final short meReason) {
+                                 final int holdAsset, final long clientHigh, final long clientLow, final long createdUs,
+                                 final long updatedUs, final short meReason) {
             return ",\"user\":" + user + ",\"market\":" + market + ",\"side\":" + q(side) + ",\"type\":" + q(type)
                     + ",\"tif\":" + q(tif) + ",\"price\":" + price + ",\"stop_price\":" + stopPrice + ",\"last_price\":"
                     + lastPrice + ",\"last_qty\":" + lastQty + ",\"hold_asset\":" + holdAsset + ",\"client_order_id_high\":"
-                    + clientHigh + ",\"client_order_id_low\":" + clientLow + ",\"created_ms\":" + createdMs
-                    + ",\"updated_ms\":" + updatedMs + ",\"me_reason\":" + meReason;
+                    + clientHigh + ",\"client_order_id_low\":" + clientLow + ",\"created_us\":" + createdUs
+                    + ",\"updated_us\":" + updatedUs + ",\"me_reason\":" + meReason;
         }
 
         /** One order event in the tap's row shape; {@code order-events} replays use the same keys. */
@@ -2797,7 +2799,7 @@ public final class CoreProbe {
                     .append(",\"behaviorVersion\":").append(d.behaviorVersion()).append(",\"limitsVersion\":").append(d.limitsVersion())
                     .append(",\"requestTtlMs\":").append(d.requestTtlMs()).append(",\"requestPerUserCap\":").append(d.requestPerUserCap())
                     .append(",\"orderEventRingCapacity\":").append(d.orderEventRingCapacity())
-                    .append(",\"genesisId\":").append(d.genesisId())
+                    .append(",\"genesisId\":").append(d.genesisId()).append(",\"maxWireVersion\":").append(d.maxWireVersion())
                     .append(",\"gateState\":").append(q(d.gateState().name())).append(",\"gateReasons\":").append(d.gateReasons().getRaw())
                     .append(",\"asOfLogPosition\":").append(d.asOfLogPosition()).append(",\"markets\":[");
             boolean first = true;

@@ -220,7 +220,6 @@ class GatewayDrill:
         f.secret_values = f.keys.secrets() | getattr(f, 'marketdata_secrets', set())
         self.record['slots'] = {k: f.slots.get(k) for k in sorted(core_contracts.GATEWAY_SLOTS)}
         self.record['status'] = self.status('gw1')
-        self.record['core_behavior'] = f.registry.get('core_behavior')
 
     def gw(self, slot):
         return f'{self.f.m["nodes"][slot]}:{self.f.m["ports"]["gateway_http"]}'

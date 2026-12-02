@@ -134,9 +134,9 @@ class World:
                                       'derivation': 'rebuild-equal', 'tree_dirty': False}, 'sbe': '1.40.1',
                           **({'aeron_patches': patches} if patches else {})},
             'artifacts': art, 'harness': harness,
-            'genesis': {'me': {'configVersion': 1, 'behaviorVersion': 2, 'commandLedgerCapacity': 100000, 'maxWireVersion': 12,
+            'genesis': {'me': {'configVersion': 1, 'behaviorVersion': 2, 'commandLedgerCapacity': 100000, 'maxWireVersion': 13,
                                'genesisId': 'per-genesis'},
-                        'core': {'configVersions': [1, 2, 3], 'genesisId': 'per-genesis'}, 'order': ['me', 'bridges', 'core']},
+                        'core': {'configVersions': [1], 'genesisId': 'per-genesis'}, 'order': ['me', 'bridges', 'core']},
             'driver_profiles': {'prod': {p: 'external' for p in release_cut.PROCESSES},
                                 'dev': {**{p: 'embedded' for p in ('me', 'ae', 'projector')}, 'forwarder': 'external',
                                         'bridge': 'external'}},
@@ -442,8 +442,8 @@ class RuleRedTest(CheckerBase):
 
     def test_k6_genesis_block(self):
         for edit in (lambda m: m['genesis']['me'].update(behaviorVersion=1),
-                     lambda m: m['genesis']['me'].update(maxWireVersion=11),
-                     lambda m: m['genesis']['core'].update(configVersions=[1, 3]),
+                     lambda m: m['genesis']['me'].update(maxWireVersion=12),
+                     lambda m: m['genesis']['core'].update(configVersions=[1, 2, 3]),
                      lambda m: m['genesis']['core'].update(genesisId=7),
                      lambda m: [m['genesis'][k].update(genesisId=15112027) for k in ('me', 'core')]):
             m = copy.deepcopy(self.w.m); edit(m)
@@ -1191,9 +1191,9 @@ class PrecheckTest(unittest.TestCase):
 ME_JOURNAL = Path(__file__).resolve().parent / 'schemas' / 'me-journal-schema-4.xml'
 
 
-def record5(gid, behavior=2, source='me0', capacity=100000, wire=12):
+def record5(gid, behavior=2, source='me0', capacity=100000, wire=13, schema_version=2):
     block = struct.pack('<qqqIIIHB', 1, gid, 1472, 1, behavior, capacity, wire, 0)
-    frame = struct.pack('<HHHH', len(block), 5, 4, 1) + block
+    frame = struct.pack('<HHHH', len(block), 5, 4, schema_version) + block
     return '\n'.join([json.dumps({'kind': 'recording', 'source': source, 'recording': 0, 'start': 0, 'stop': 96, 'active': True}),
                       json.dumps({'kind': 'frame', 'source': source, 'recording': 0, 'position': 96, 'fragmented': False,
                                   'hex': frame.hex()}),
@@ -1223,18 +1223,18 @@ class RunDir:
         self.owner['genesis']['derivation'] = {'rule': core_contracts.GENESIS_DERIVATION, 'run_id': 'rc2-000000000001'}
         self.commands = []
         self.command(['ItCoreDriver', 'genesis', '/dev/shm/probe-aeron', 'x', hex(gid)], 0,
-                     'CoreConfig 1 result 0\nCoreConfig 2 result 0\nCoreConfig 3 result 0\nGLOBAL OPEN (bound through the bridge)\n')
+                     'CoreConfig 1 result 3\nGLOBAL OPEN (bound through the bridge)\n')
         for m in ('me0', 'me1', 'me2'):
             self.command(['JournalProbe', 'dump', f'source={m}'], 0, record5(gid, source=m))
         self.requests = [{'verb': 'money-dump', 'reply': {'meEpoch': 0, 'lastAppliedJournalSeq': 0}, 'at_ns': t0},
                          {'verb': 'money-dump', 'reply': {'meEpoch': gid, 'lastAppliedJournalSeq': 1, 'journalEnabled': True},
                           'at_ns': t0 + 8}]
         self.tap = [{'tap': 'admission', 'row': {'market': 0, 'state': 'SUSPENDED', 'reason': 'GENESIS', 'log_position': 6304,
-                                                 'at_ms': t0 // 10**6 + 1000}},
+                                                 'at_us': t0 // 10**3 + 1_000_000}},
                     {'tap': 'admission', 'row': {'market': 0, 'state': 'OPEN', 'reason': 'ADMIN', 'log_position': 90912,
-                                                 'at_ms': t0 // 10**6 + 5000}}]
+                                                 'at_us': t0 // 10**3 + 5_000_000}}]
         for m in ('ae0', 'ae1', 'ae2'):
-            write_ae_member(self.state, m, [core_config_payload(v, gid) for v in (1, 2, 3)])
+            write_ae_member(self.state, m, [core_config_payload(1, gid)])
         self.audit = {'status': 'OK', 'findings': [], 'members_up': {'me': 3, 'ae': 3}, 'stopped': []}
         self.write()
 
@@ -1277,8 +1277,8 @@ class ActivationRecordTest(unittest.TestCase):
         self.assertEqual(rec['core']['bound_epoch'], GID)
         self.assertEqual(len({rec['sources'][k] for k in ('me_genesis_id', 'core_genesis_id', 'core_bound_epoch')}), 3)
         self.assertEqual(rec['me']['record5'], {'journal_seq': 1, 'behavior_version': 2, 'ledger_capacity': 100000,
-                                                'max_wire_version': 12, 'decision': 'FRESH'})
-        self.assertEqual(rec['core']['config_sequence'], [[1, 'ACCEPTED'], [2, 'ACCEPTED'], [3, 'ACCEPTED']])
+                                                'max_wire_version': 13, 'decision': 'FRESH'})
+        self.assertEqual(rec['core']['config_sequence'], [[1, 'ADOPTED']])
         self.assertEqual(rec['gate'], [['SUSPENDED', 'GENESIS', 6304], ['OPEN', 'ADMIN', 90912]])
         self.assertEqual(rec['members_up'], {'me': 3, 'ae': 3})
         with contextlib.redirect_stdout(io.StringIO()):
@@ -1288,24 +1288,28 @@ class ActivationRecordTest(unittest.TestCase):
 
     def test_red_1_me_and_core_genesis_ids_differ(self):
         for m in ('ae0', 'ae1', 'ae2'):
-            write_ae_member(self.d.state, m, [core_config_payload(v, GID + 2) for v in (1, 2, 3)])
+            write_ae_member(self.d.state, m, [core_config_payload(1, GID + 2)])
         self.refused(f'core genesisId {GID + 2} != ME genesisId {GID}')
 
     def test_red_2_record_5_at_behaviour_1(self):
         self.d.commands[1]['output'] and Path(self.d.commands[1]['output']).write_text(record5(GID, behavior=1))
         self.refused('ME record 5 on me0: behaviorVersion 1, the activation needs 2')
 
-    def test_red_3_coreconfig_3_missing(self):
-        Path(self.d.commands[0]['output']).write_text('CoreConfig 1 result 0\nCoreConfig 2 result 0\n')
+    def test_red_3_the_genesis_coreconfig_refused(self):
+        Path(self.d.commands[0]['output']).write_text('CoreConfig 1 result 2\n')
         self.d.commands[0]['exit_code'] = 1; self.d.write()
-        self.refused('CoreConfig 3 not accepted', status='ABORTED')
+        self.refused("CoreConfig 1 not accepted (refused: [[1, 'REJECTED']])", status='ABORTED')
+
+    def test_red_9_record_5_of_journal_schema_version_1(self):
+        Path(self.d.commands[1]['output']).write_text(record5(GID, schema_version=1))
+        self.refused('ME record 5 on me0: schema 4 version 1 is not the pinned version 2')
 
     def test_red_4_gate_never_open_admin(self):
         self.d.tap = self.d.tap[:1]; self.d.write()
         self.refused('the gate never reached [OPEN, ADMIN]', status='INCOMPLETE')
 
     def test_red_5_a_forwarder_ready_before_the_gate_opened(self):
-        self.d.owner['boot']['phases']['forwarders_ready_ns'] = self.d.tap[1]['row']['at_ms'] * 10**6 - 10**9
+        self.d.owner['boot']['phases']['forwarders_ready_ns'] = self.d.tap[1]['row']['at_us'] * 10**3 - 10**9
         self.d.write()
         self.refused('forwarders ready before the gate opened')
 
@@ -1380,14 +1384,14 @@ class ActivationRecordTest(unittest.TestCase):
             path = d.state / 'core-genesis-life1.json'; path.write_text(json.dumps(reader))
             lives['1']['core_genesis_reader'] = {'path': str(path), 'sha256': h(path.read_bytes())}
         for m in ('ae0', 'ae1', 'ae2'):                    # the AE wipe: life 2's frames only
-            write_ae_member(d.state, m, [core_config_payload(v, gid2) for v in (1, 2, 3)])
+            write_ae_member(d.state, m, [core_config_payload(1, gid2)])
         lives['2']['core'] = {'genesis_id': hex(gid2)}
         d.command(['ItCoreDriver', 'genesis', '/dev/shm/probe-aeron', 'x', hex(gid2)], 0,
-                  'CoreConfig 1 result 0\nCoreConfig 2 result 0\nCoreConfig 3 result 0\nGLOBAL OPEN (bound through the bridge)\n')
+                  'CoreConfig 1 result 3\nGLOBAL OPEN (bound through the bridge)\n')
         d.requests.append({'verb': 'money-dump', 'reply': {'meEpoch': gid2, 'lastAppliedJournalSeq': 1}, 'at_ns': t0 + 8})
         tap2 = d.state / 'state/probe/tap-life2.jsonl'
         tap2.write_text(''.join(json.dumps({'tap': 'admission', 'row': {'market': 0, 'state': s, 'reason': r, 'log_position': p,
-                                                                     'at_ms': t0 // 10**6 + k * 1000}}) + '\n'
+                                                                     'at_us': t0 // 10**3 + k * 1_000_000}}) + '\n'
                                 for k, (s, r, p) in enumerate((('SUSPENDED', 'GENESIS', 6304), ('OPEN', 'ADMIN', 9000)), 1)))
         lives['2']['tap'] = {'path': str(tap2)}
         d.owner['tap'] = {'path': str(tap2)}
@@ -1421,17 +1425,17 @@ class ActivationRecordTest(unittest.TestCase):
         (r1, _), (r2, _) = recs
         self.assertEqual((r1['me']['genesisId'], r1['core']['genesisId'], r1['core']['bound_epoch']), (gid1, gid1, gid1))
         self.assertEqual((r2['me']['genesisId'], r2['core']['genesisId'], r2['core']['bound_epoch']), (gid2, gid2, gid2))
-        self.assertEqual(r2['core']['config_sequence'], [[1, 'ACCEPTED'], [2, 'ACCEPTED'], [3, 'ACCEPTED']])
+        self.assertEqual(r2['core']['config_sequence'], [[1, 'ADOPTED']])
         self.assertEqual(release_cut.check_record_set([r1, r2]), [])
         self.assertTrue((d.run / 'rc2-activation-record-life2.json').is_file())
 
-    def test_a_behaviour_step_past_the_genesis_ladder_is_not_a_set_difference(self):
+    def test_a_config_past_the_genesis_record_is_not_a_set_difference(self):
         def rec(seq):
-            return {'core': {'config_sequence': [[v, 'ACCEPTED'] for v in seq]}}
-        self.assertEqual(release_cut.check_record_set([rec([1, 2, 3]), rec([1, 2, 3, 4])]), [])
-        self.assertIn('CoreConfig acceptance differs', ' '.join(release_cut.check_record_set([rec([1, 2, 3]), rec([1, 2])])))
-        refused = {'core': {'config_sequence': [[1, 'ACCEPTED'], [2, 'ACCEPTED'], [3, 'REFUSED']]}}
-        self.assertIn('CoreConfig acceptance differs', ' '.join(release_cut.check_record_set([rec([1, 2, 3, 4]), refused])))
+            return {'core': {'config_sequence': [[v, 'ADOPTED' if v == 1 else 'ACCEPTED'] for v in seq]}}
+        self.assertEqual(release_cut.check_record_set([rec([1]), rec([1, 2])]), [])
+        self.assertIn('CoreConfig acceptance differs', ' '.join(release_cut.check_record_set([rec([1]), rec([])])))
+        refused = {'core': {'config_sequence': [[1, 'REFUSED']]}}
+        self.assertIn('CoreConfig acceptance differs', ' '.join(release_cut.check_record_set([rec([1, 2]), refused])))
 
     def test_a_regenesis_without_its_life_evidence_is_refused(self):
         rid = 'rc2-000000000001'

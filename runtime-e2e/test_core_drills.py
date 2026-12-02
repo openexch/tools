@@ -1196,27 +1196,27 @@ class DeclaredBaseKindTest(unittest.TestCase):
 
 
 class LatencyTest(unittest.TestCase):
-    """Per-id first apply from the dispatch's cluster ms to the ME record-3 timestamp."""
+    """Per-id first apply from the dispatch's core cluster time to the ME record-3 cluster time (both epoch microseconds)."""
 
     def journal(self):
-        return [{'type': 'outcome', 'journal_seq': 1, 'command_id_high': 1, 'command_id_low': 0, 'timestamp': 1005},
-                {'type': 'outcome', 'journal_seq': 2, 'command_id_high': 2, 'command_id_low': 0, 'timestamp': 1012},
-                {'type': 'outcome', 'journal_seq': 3, 'command_id_high': 1, 'command_id_low': 0, 'timestamp': 1020}]
+        return [{'type': 'outcome', 'journal_seq': 1, 'command_id_high': 1, 'command_id_low': 0, 'cluster_time_us': 1_005_000},
+                {'type': 'outcome', 'journal_seq': 2, 'command_id_high': 2, 'command_id_low': 0, 'cluster_time_us': 1_012_500},
+                {'type': 'outcome', 'journal_seq': 3, 'command_id_high': 1, 'command_id_low': 0, 'cluster_time_us': 1_020_000}]
 
     def test_first_apply_skips_release_rows_and_backfilled_rows(self):
         """RED 6380b01: no latency_table. A RELEASE_ID row repeats its create's id after the outcome; matching it gives the
         negative values a dry run saw (41 percent), so it never enters the table; backfill rows (seq null)
         have no dispatch time."""
-        tap = [{'seq': 1, 'id_high': 1, 'id_low': 0, 'kind': 'CREATE', 'at_ms': 1001},
-               {'seq': 2, 'id_high': 2, 'id_low': 0, 'kind': 'CREATE', 'at_ms': 1002},
-               {'seq': 3, 'id_high': 1, 'id_low': 0, 'kind': 'RELEASE_ID', 'at_ms': 1030},
-               {'seq': None, 'id_high': 3, 'id_low': 0, 'kind': 'CREATE', 'at_ms': None, 'source': 'backfill'}]
+        tap = [{'seq': 1, 'id_high': 1, 'id_low': 0, 'kind': 'CREATE', 'at_us': 1_001_000},
+               {'seq': 2, 'id_high': 2, 'id_low': 0, 'kind': 'CREATE', 'at_us': 1_002_000},
+               {'seq': 3, 'id_high': 1, 'id_low': 0, 'kind': 'RELEASE_ID', 'at_us': 1_030_000},
+               {'seq': None, 'id_high': 3, 'id_low': 0, 'kind': 'CREATE', 'at_us': None, 'source': 'backfill'}]
         table = cd.latency_table(tap, self.journal())
-        self.assertEqual(table, [{'seq': 1, 'id': [1, 0], 'dispatch_ms': 1001, 'first_apply_ms': 1005, 'ms': 4},
-                                 {'seq': 2, 'id': [2, 0], 'dispatch_ms': 1002, 'first_apply_ms': 1012, 'ms': 10}])
+        self.assertEqual(table, [{'seq': 1, 'id': [1, 0], 'dispatch_us': 1_001_000, 'first_apply_us': 1_005_000, 'ms': 4},
+                                 {'seq': 2, 'id': [2, 0], 'dispatch_us': 1_002_000, 'first_apply_us': 1_012_500, 'ms': 10.5}])
 
     def test_window_summaries_and_nearest_rank_percentiles(self):
-        table = [{'dispatch_ms': 1000 + i, 'ms': i % 10} for i in range(1000)]
+        table = [{'dispatch_us': (1000 + i) * 1000, 'ms': i % 10} for i in range(1000)]
         out = cd.window_summaries(table, {'all': [(1000, 2000)], 'none': [(5000, 6000)], 'two': [(1000, 1010), (1990, 2000)]})
         self.assertEqual(out['all'], {'count': 1000, 'p50': 4, 'p99': 9, 'p99.9': 9, 'max': 9})
         self.assertEqual(out['none']['count'], 0)
@@ -1224,10 +1224,11 @@ class LatencyTest(unittest.TestCase):
 
     def w(self, base_ms, swap_ms, windows_s=((30.0, 31.6), (50.0, 51.5))):
         t0 = 1_000_000
-        table = [{'dispatch_ms': t0 + 10_000 + i * 10, 'ms': base_ms[i % len(base_ms)]} for i in range(2000)]
+        table = [{'dispatch_us': (t0 + 10_000 + i * 10) * 1000, 'ms': base_ms[i % len(base_ms)]} for i in range(2000)]
         swaps = []
         for n, (a, b) in enumerate(windows_s):
-            table += [{'dispatch_ms': t0 + int(a * 1000) + i * 10, 'ms': swap_ms[i % len(swap_ms)]} for i in range(int((b - a) * 100))]
+            table += [{'dispatch_us': (t0 + int(a * 1000) + i * 10) * 1000, 'ms': swap_ms[i % len(swap_ms)]}
+                      for i in range(int((b - a) * 100))]
             swaps.append({'slot': f'fwd{n}', 'start_s': a, 'ready_s': b})
         return {'latency': table, 't0_ms': t0, 'swaps': swaps, 'settings': dict(cd.SETTINGS)}
 
@@ -1237,7 +1238,7 @@ class LatencyTest(unittest.TestCase):
         slow = cd.line_no_delay(self.w([3, 4, 12, 55], [3, 400, 900, 1500]))     # a05-fwd-upgrade-n1: no survivor
         self.assertFalse(slow['holds'])
         self.assertFalse(slow.get('inconclusive'))
-        empty = self.w([3], [3]); empty['latency'] = [r for r in empty['latency'] if r['dispatch_ms'] < 1_030_000]
+        empty = self.w([3], [3]); empty['latency'] = [r for r in empty['latency'] if r['dispatch_us'] < 1_030_000_000]
         self.assertTrue(cd.line_no_delay(empty).get('inconclusive'))    # no swap-window row: a gap, never PASS
 
 
@@ -1255,7 +1256,7 @@ class A03LinesTest(unittest.TestCase):
     def w(self, **kw):
         admission = [{'market': 0, 'state': 'SUSPENDED', 'reason': 'GENESIS'}, {'market': 0, 'state': 'OPEN', 'reason': 'ADMIN'},
                      {'market': 0, 'state': 'SUSPENDED', 'reason': 'ME_CAPACITY'}, {'market': 0, 'state': 'OPEN', 'reason': 'ADMIN'}]
-        tap = [{'seq': 10 + i, 'id_high': 100 + i, 'id_low': 0, 'kind': 'RELEASE_ID', 'at_ms': 1} for i in range(3)]
+        tap = [{'seq': 10 + i, 'id_high': 100 + i, 'id_low': 0, 'kind': 'RELEASE_ID', 'at_us': 1000} for i in range(3)]
         journal = [{'type': 'outcome', 'journal_seq': 1}, release_event(900, [{'commandIdHigh': 100 + i, 'idLowFloor': 0,
                                                                                 'removed': 600} for i in range(3)])]
         base = {'capacity': self.CAP, 'samples': self.samples(), 'admission': admission, 'tap_dispatch': tap,
@@ -1530,7 +1531,7 @@ class A05LinesTest(unittest.TestCase):
     def test_dup_outcomes_counts_n_minus_1_per_dispatch_outside_the_windows(self):
         t0 = 1_000_000
         # 25 journal seqs per 0.25 s; duplicates half of them; dispatches: one command per 2 journal seqs => 50/s
-        tap = [{'seq': i + 1, 'id_high': i + 1, 'id_low': 0, 'kind': 'CREATE', 'at_ms': t0 + i * 20} for i in range(5000)]
+        tap = [{'seq': i + 1, 'id_high': i + 1, 'id_low': 0, 'kind': 'CREATE', 'at_us': (t0 + i * 20) * 1000} for i in range(5000)]
         w = self.w(tap_dispatch=tap)
         line = cd.line_dup_outcomes(w)
         self.assertTrue(line['holds'], line)
@@ -1544,7 +1545,7 @@ class A05LinesTest(unittest.TestCase):
         A window edge with no sampler row is INCONCLUSIVE, never FAIL."""
         self.assertEqual(cd.SETTINGS['A05_DUP_EDGE_SLACK'], 10)
         t0 = 1_000_000
-        tap = [{'seq': i + 1, 'id_high': i + 1, 'id_low': 0, 'kind': 'CREATE', 'at_ms': t0 + i * 20} for i in range(5000)]
+        tap = [{'seq': i + 1, 'id_high': i + 1, 'id_low': 0, 'kind': 'CREATE', 'at_us': (t0 + i * 20) * 1000} for i in range(5000)]
         line = cd.line_dup_outcomes(self.w(tap_dispatch=tap, samples=[]))
         self.assertFalse(line['holds']); self.assertTrue(line.get('inconclusive'))
         off = [dict(s, roles={'me0': dict(s['roles']['me0'], match_durable_duplicates_suppressed_total=
@@ -1558,23 +1559,23 @@ class A05LinesTest(unittest.TestCase):
         counter covered 19.75 s while the tap was counted over 20 s, 25 dispatches short at 100/s. Counted over the rows'
         own read times, the duplicates equal the dispatches."""
         t0 = 1_000_000
-        tap = [{'seq': i + 1, 'id_high': i + 1, 'id_low': 0, 'kind': 'CREATE', 'at_ms': t0 + i * 10} for i in range(10_000)]
+        tap = [{'seq': i + 1, 'id_high': i + 1, 'id_low': 0, 'kind': 'CREATE', 'at_us': (t0 + i * 10) * 1000} for i in range(10_000)]
         times = [1000.0 + k * 0.25 - 0.002 for k in range(400)]
         times[120] = 1030.004                                   # the read that would have been 2 ms before 30 s
         rows = [S(t, me0=dict(lead('me'), match_durable_duplicates_suppressed_total=float(
-                sum(1 for r in tap if r['at_ms'] < t * 1000)))) for t in times]
+                sum(1 for r in tap if r['at_us'] < t * 1_000_000)))) for t in times]
         line = cd.line_dup_outcomes(self.w(tap_dispatch=tap, samples=rows))
         self.assertTrue(line['holds'], line)
         base = line['detail']['windows']['baseline']
         self.assertEqual(base['span_s'], [9.998, 29.748])
         self.assertEqual(base['duplicates'], base['dispatches'])
         # the nominal-window count the line used to compare against: 25 more dispatches than the counter could see
-        nominal = sum(1 for r in tap if t0 + 10_000 <= r['at_ms'] < t0 + 30_000)
+        nominal = sum(1 for r in tap if (t0 + 10_000) * 1000 <= r['at_us'] < (t0 + 30_000) * 1000)
         self.assertEqual(nominal - base['duplicates'], 25)
         # the alignment is no slack: one in 50 dispatches never duplicated still FAILs (40 off > 10)
         lost = [dict(r, roles={'me0': dict(r['roles']['me0'], match_durable_duplicates_suppressed_total=
                                            r['roles']['me0']['match_durable_duplicates_suppressed_total']
-                                           - sum(1 for x in tap[::50] if x['at_ms'] < r['t0'] * 1000))}) for r in rows]
+                                           - sum(1 for x in tap[::50] if x['at_us'] < r['t0'] * 1_000_000))}) for r in rows]
         self.assertFalse(cd.line_dup_outcomes(self.w(tap_dispatch=tap, samples=lost))['holds'])
 
     def test_n1_hold_makes_the_controls_gap_exceed_the_slack(self):
@@ -1728,7 +1729,7 @@ class FwdringLinesTest(unittest.TestCase):
         return ledger
 
     def w(self, ledger, released=(3, 4)):
-        tap = [{'seq': s, 'at_ms': 1990 + (s % 2) * 10_000, 'kind': 'CREATE'} for s in (900, 4000)]
+        tap = [{'seq': s, 'at_us': (1990 + (s % 2) * 10_000) * 1000, 'kind': 'CREATE'} for s in (900, 4000)]
         return {'ledger': ledger.rows, 'tap_dispatch': tap, 'released_after_thaw': list(released) if released is not None else None}
 
     def test_ring_outlived_thaw_and_its_controls(self):

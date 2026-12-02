@@ -250,7 +250,7 @@ class StubMappingTest(unittest.TestCase):
              'remaining': 4, 'trade': 3, 'leg': 0, 'hold_amount': 900, 'hold_remaining': 400, 'log_position': 1234,
              'user': 87001, 'market': 1, 'side': 'BUY', 'type': 'MARKET', 'tif': 'IOC', 'price': 77, 'stop_price': 0,
              'last_price': 90, 'last_qty': 5, 'hold_asset': 0, 'client_order_id_high': 0, 'client_order_id_low': 0,
-             'created_ms': 10, 'updated_ms': 11, 'me_reason': 255}
+             'created_us': 10_000, 'updated_us': 11_000, 'me_reason': 255}
 
     def test_read_contract_null_rules(self):
         cols = projector_stub.order_columns(self.EVENT)

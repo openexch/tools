@@ -1448,7 +1448,7 @@ class RegenesisTest(LifecycleBase):
         schema = f.root / 'money-schema.xml'; schema.write_bytes(T.MONEY_SCHEMA)
         f.m['artifacts']['ae']['path'] = str(schema)
         for m in ('ae0', 'ae1', 'ae2'):
-            T.write_ae_member(f.root, m, [T.core_config_payload(v, T.GID) for v in (1, 2, 3)])
+            T.write_ae_member(f.root, m, [T.core_config_payload(1, T.GID)])
         f.sleep = lambda s: None
         f.core_genesis = lambda plan: None                                 # the driver ran: the frames are in the logs
         f.run_genesis_steps({}, [('core_genesis', 'core_genesis_ns')], {})
@@ -1919,7 +1919,8 @@ class PartialGenesisTest(LifecycleBase):
         out = f.core_genesis_partial({}, 2)
         self.assertEqual([s[2]['version'] for s in self.sent], [1, 2])
         self.assertEqual(self.sent[0], ('core-config', 'probe-admin', {'version': 1, 'behavior': 1, 'genesis': f.genesis_id(1),
-                                                                     'tick': 1, 'min': 1, 'max': 10**15, 'lot': 0}))
+                                                                     'wire': 11, 'tick': 1, 'min': 1, 'max': 10**15,
+                                                                     'lot': 0}))
         self.assertEqual(out['results'], [[1, 'ACCEPTED'], [2, 'ACCEPTED']])
         self.assertEqual(f.registry['partial_genesis']['stop_after'], 2)
         with self.assertRaisesRegex(Violation, 'stops after CoreConfig 1 or 2'):

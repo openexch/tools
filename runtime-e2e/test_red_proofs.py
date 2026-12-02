@@ -345,7 +345,7 @@ class TableOwnersTest(unittest.TestCase):
                                                               for r in planted['databases']['r01_money']['relations']]
             lines, _ = table_owners.judge(planted, DECLARED, NODES)
             self.assertEqual(failing(lines), [f'view readable by an unnamed role: money_journal_leg_asset: {grantee}'])
-        self.assertIn('oe_money_reader=r/core', rels['gateway_balance_movements_v1']['acl'])
+        self.assertIn('oe_money_reader=r/core', rels['gateway_balance_movements_v2']['acl'])
 
     def test_the_retention_role_keeps_the_money_history_tables_only(self):
         listing = green_listing()

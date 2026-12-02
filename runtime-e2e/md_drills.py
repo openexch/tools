@@ -251,14 +251,15 @@ def history_line(trades, rows):
 
 
 def candles_of(rows):
-    """The six intervals' candles of a trade set, in journal order: {(market, interval_s, bucket_start_ms): candle} with
+    """The six intervals' candles of a trade set, in journal order: {(market, interval_s, bucket_start_us): candle} with
     open, high, low, close, volume_base, volume_quote (price x quantity in full precision), trade_count, last_trade_id;
-    the bucket of a trade is chosen from its journal timestamp."""
+    the bucket of a trade is chosen from its journal time (executed_at_us, the ME journal's clusterTimeUs, epoch
+    microseconds)."""
     out = {}
     for r in sorted(rows, key=lambda r: r['journal_seq']):
         for interval in CANDLE_INTERVALS_S:
-            width = interval * 1000
-            key = (r['market_id'], interval, (r['executed_at_ms'] // width) * width)
+            width = interval * 1_000_000
+            key = (r['market_id'], interval, (r['executed_at_us'] // width) * width)
             c = out.get(key)
             if c is None:
                 out[key] = {'open': r['price'], 'high': r['price'], 'low': r['price'], 'close': r['price'],
@@ -275,7 +276,7 @@ def candles_of(rows):
 def candles_line(rows, stored):
     """``md_candles`` equals a recomputation from ``md_trades`` (``stored``: the relation's rows)."""
     want = candles_of(rows)
-    have = {(c['market_id'], c['interval_s'], c['bucket_start_ms']): {k: int(c[k]) for k in
+    have = {(c['market_id'], c['interval_s'], c['bucket_start_us']): {k: int(c[k]) for k in
             ('open', 'high', 'low', 'close', 'volume_base', 'volume_quote', 'trade_count', 'last_trade_id')} for c in stored}
     differ = sorted(k for k in set(want) | set(have) if want.get(k) != have.get(k))
     detail = {'candles': len(want), 'stored': len(have),
@@ -352,12 +353,13 @@ def heal_line(changes):
 
 
 def skew(frames, journal):
-    """Data only: for each tape trade, its receive time minus the trade's journal timestamp (ms), as percentiles."""
+    """Data only: for each tape trade, its receive time minus the trade's journal time (``cluster_time_us``, epoch
+    microseconds), in ms, as percentiles."""
     values = []
     for t in tape_trades(frames):
         j = journal.get(t['trade_id'])
         if j and t.get('recv_ns'):
-            values.append(t['recv_ns'] / 1e6 - j['timestamp'])
+            values.append((t['recv_ns'] / 1e3 - j['cluster_time_us']) / 1e3)
     values.sort()
     pick = lambda q: round(values[min(len(values) - 1, int(q * len(values)))], 1) if values else None
     return {'n': len(values), 'p50_ms': pick(0.5), 'p99_ms': pick(0.99), 'max_ms': values[-1] if values else None}
@@ -477,7 +479,7 @@ class MdDrill(CriticalPathDrill):
             if self.f.psql(db, "SELECT to_regclass('public.md_trades') IS NOT NULL") != 't':
                 return None
             return json.loads(self.f.psql(db, "SELECT COALESCE(json_agg(t ORDER BY t.journal_seq), '[]'::json) FROM "
-                                              "(SELECT market_id, trade_id, price, quantity, taker_is_buy, executed_at_ms, "
+                                              "(SELECT market_id, trade_id, price, quantity, taker_is_buy, executed_at_us, "
                                               "journal_seq FROM md_trades) t") or '[]')
         except (Inconclusive, Violation, ValueError):
             return None
@@ -486,7 +488,7 @@ class MdDrill(CriticalPathDrill):
         db = core_contracts.MARKETDATA_DATABASE
         try:
             return json.loads(self.f.psql(db, "SELECT COALESCE(json_agg(c), '[]'::json) FROM (SELECT market_id, interval_s, "
-                                              "bucket_start_ms, open, high, low, close, volume_base, volume_quote, "
+                                              "bucket_start_us, open, high, low, close, volume_base, volume_quote, "
                                               "trade_count, last_trade_id FROM md_candles) c") or '[]')
         except (Inconclusive, Violation, ValueError):
             return []

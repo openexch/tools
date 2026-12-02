@@ -130,17 +130,19 @@ class JudgeTest(unittest.TestCase):
             f"control did not hold on its own text: core-red-1 on s17-red1: {confirmation.CONTROL_STATUS_TEXT!r}"])
 
     def test_a_gateway_control_block_holds_on_status_and_failed_lines(self):
-        self.plan = {'entries': [entry(PLAN, 'gw-b3')]}
-        text = 'stored acceptance answered ADMISSION_CLOSED'
+        self.plan = {'entries': [entry(PLAN, 'gw-noreoffer')]}
+        text = 'successful cancel answered NOT_FOUND'
         runs = runs_for(self.plan)
-        runs[0]['control'] = {'expected_text': text, 'failed_lines': ['stored_acceptance_answered'],
-                              'observed': {'stored_acceptance_answered': text}}
+        runs[0]['control'] = {'expected_text': text, 'failed_lines': ['cancel_never_not_found'],
+                              'observed': {'cancel_never_not_found': text}}
         self.assertEqual(self.judge(runs)['findings'], [])
         runs[0]['control'] = {'expected_text': text, 'failed_lines': [], 'observed': {}}
-        self.assertEqual(self.judge(runs)['findings'], [f'control did not hold on its own text: gw-b3 on gw-b3: {text!r}'])
+        self.assertEqual(self.judge(runs)['findings'],
+                         [f'control did not hold on its own text: gw-noreoffer on gw-noreoffer: {text!r}'])
         runs[0]['status'] = 'FAIL'
-        self.assertEqual(self.judge(runs)['findings'], ['leg FAIL: gw-b3 on gw-b3',
-                                                        f'control did not hold on its own text: gw-b3 on gw-b3: {text!r}'])
+        self.assertEqual(self.judge(runs)['findings'],
+                         ['leg FAIL: gw-noreoffer on gw-noreoffer',
+                          f'control did not hold on its own text: gw-noreoffer on gw-noreoffer: {text!r}'])
 
     def test_a_projection_control_block_holds_with_no_other_failed_line(self):
         self.plan = {'entries': [entry(PLAN, 'pj-nc-dropone')]}
