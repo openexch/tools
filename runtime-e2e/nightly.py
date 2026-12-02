@@ -14,7 +14,7 @@ set, the parity and whether it was forced are written into ``summary.json`` (``p
 A plan names the money schema version it runs on (``money_schema_version``): the cut's core jar must carry that version, so a
 plan and its cut move to a new wire together (an older cut is refused, never run with the newer plan). A plan lists entries
 ``{kind, scenario}``; every entry derives its OWN manifest from the cut (``mk_manifests.build_from_cut``, so one
-night runs A04 on ``s17-ext`` and A05 on ``s17-a05``) and runs ``runner.py`` on it. Behaviour (each is a nightly control):
+night runs A04 on ``s17-ext`` and A03 on ``s17-a03``) and runs ``runner.py`` on it. Behaviour (each is a nightly control):
   * pinned harness: this file re-executes itself from ``git archive <harness_commit>`` unpacked once into ``<root>/harness-<sha>/``
     and checked blob by blob against the commit; a modified or extra file refuses the night before any run (``nightly-dirty``);
   * one heavy-job lock, taken without waiting: a held lock ends the night ``SKIPPED_BUSY`` (exit 75), nothing starts
@@ -156,9 +156,9 @@ def scenario_known(scenario):
         return True
     if scenario == 'demo-observation-24h':               # the box observation's verdict over a sample set (no fixture)
         return True
-    if scenario.startswith(('core-xver-', 'core-act-', 'core-rollback-')):    # Xver.scenario
-        import xver
-        return scenario in xver.SCENARIO_NAMES
+    import activation
+    if scenario.startswith(activation.PREFIX):            # activation.scenario
+        return scenario in activation.SCENARIO_NAMES
     if scenario.startswith('core-red-'):                  # core_drills.scenario: red1/red2(-negctl), red-a03/red-a04
         suffix = scenario[len('core-red-'):]
         return 'red' + suffix in core_drills.REDS or 'red-' + suffix in core_drills.REDS

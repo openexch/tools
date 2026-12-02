@@ -68,7 +68,7 @@ type CreateOrderResponse struct {
 	Status     string `json:"status"`
 	Duplicate  bool   `json:"duplicate"`
 	MarketID   ID     `json:"marketId"`
-	AcceptedAt int64  `json:"acceptedAt"`
+	AcceptedAt int64  `json:"acceptedAt"` // epoch microseconds (gateway API)
 	EventSeq   int64  `json:"eventSeq"`
 
 	Accepted     bool   `json:"-"`
@@ -105,8 +105,8 @@ type OrderResponse struct {
 	Status            string `json:"status"`
 	Reason            string `json:"reason"`
 	MeOrderID         string `json:"meOrderId"`
-	CreatedAt         int64  `json:"createdAt"`
-	UpdatedAt         int64  `json:"updatedAt"`
+	CreatedAt         int64  `json:"createdAt"` // epoch microseconds (gateway API)
+	UpdatedAt         int64  `json:"updatedAt"` // epoch microseconds (gateway API)
 
 	// UserID is the principal the order was read for (set locally: the API
 	// never carries a userId).

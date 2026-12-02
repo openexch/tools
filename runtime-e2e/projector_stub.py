@@ -71,33 +71,33 @@ CREATE TABLE IF NOT EXISTS oe_order_events (
     journal_seq BIGINT PRIMARY KEY CHECK (journal_seq > 0), order_id BIGINT NOT NULL, user_id BIGINT NOT NULL,
     event TEXT NOT NULL, status TEXT NOT NULL, core_log_position BIGINT NOT NULL, liquidity TEXT NOT NULL,
     me_epoch BIGINT NOT NULL, me_journal_seq BIGINT NOT NULL, me_log_position BIGINT NOT NULL,
-    me_timestamp_ms BIGINT NOT NULL, trade_id BIGINT NOT NULL, last_price BIGINT NOT NULL, last_qty BIGINT NOT NULL,
-    hold_remaining BIGINT NOT NULL, at_ms BIGINT NOT NULL, payload BYTEA NOT NULL);
+    me_timestamp_us BIGINT NOT NULL, trade_id BIGINT NOT NULL, last_price BIGINT NOT NULL, last_qty BIGINT NOT NULL,
+    hold_remaining BIGINT NOT NULL, at_us BIGINT NOT NULL, payload BYTEA NOT NULL);
 CREATE TABLE IF NOT EXISTS oe_orders (
     order_id BIGINT PRIMARY KEY CHECK (order_id > 0), user_id BIGINT NOT NULL, client_order_id UUID,
     market_id INTEGER NOT NULL, side TEXT NOT NULL, type TEXT NOT NULL, time_in_force TEXT NOT NULL, price BIGINT,
     stop_price BIGINT, quantity BIGINT NOT NULL, filled_quantity BIGINT NOT NULL, remaining_quantity BIGINT NOT NULL,
     status TEXT NOT NULL, reason TEXT, me_reason SMALLINT, me_order_id BIGINT, hold_asset_id INTEGER NOT NULL,
-    hold_amount BIGINT NOT NULL, hold_remaining BIGINT NOT NULL, created_at_ms BIGINT NOT NULL,
-    updated_at_ms BIGINT NOT NULL, last_event_seq BIGINT NOT NULL, last_log_position BIGINT NOT NULL);
-CREATE INDEX IF NOT EXISTS oe_orders_user_key ON oe_orders (user_id, updated_at_ms DESC, order_id DESC);
-CREATE INDEX IF NOT EXISTS oe_orders_user_market_key ON oe_orders (user_id, market_id, updated_at_ms DESC, order_id DESC);
-CREATE INDEX IF NOT EXISTS oe_orders_user_status_key ON oe_orders (user_id, status, updated_at_ms DESC, order_id DESC);
+    hold_amount BIGINT NOT NULL, hold_remaining BIGINT NOT NULL, created_at_us BIGINT NOT NULL,
+    updated_at_us BIGINT NOT NULL, last_event_seq BIGINT NOT NULL, last_log_position BIGINT NOT NULL);
+CREATE INDEX IF NOT EXISTS oe_orders_user_key ON oe_orders (user_id, updated_at_us DESC, order_id DESC);
+CREATE INDEX IF NOT EXISTS oe_orders_user_market_key ON oe_orders (user_id, market_id, updated_at_us DESC, order_id DESC);
+CREATE INDEX IF NOT EXISTS oe_orders_user_status_key ON oe_orders (user_id, status, updated_at_us DESC, order_id DESC);
 CREATE TABLE IF NOT EXISTS oe_fills (
     trade_id BIGINT NOT NULL CHECK (trade_id > 0), order_id BIGINT NOT NULL REFERENCES oe_orders (order_id),
     user_id BIGINT NOT NULL, market_id INTEGER NOT NULL, side TEXT NOT NULL, price BIGINT NOT NULL,
-    quantity BIGINT NOT NULL, maker BOOLEAN NOT NULL, executed_at_ms BIGINT NOT NULL,
+    quantity BIGINT NOT NULL, maker BOOLEAN NOT NULL, executed_at_us BIGINT NOT NULL,
     event_seq BIGINT NOT NULL REFERENCES oe_order_events (journal_seq), core_log_position BIGINT NOT NULL,
     me_epoch BIGINT NOT NULL, me_journal_seq BIGINT NOT NULL, me_log_position BIGINT NOT NULL,
-    me_timestamp_ms BIGINT NOT NULL, PRIMARY KEY (trade_id, order_id));
-CREATE INDEX IF NOT EXISTS oe_fills_user_key ON oe_fills (user_id, executed_at_ms DESC, trade_id DESC, order_id DESC);
-CREATE INDEX IF NOT EXISTS oe_fills_user_market_key ON oe_fills (user_id, market_id, executed_at_ms DESC, trade_id DESC, order_id DESC);
-CREATE INDEX IF NOT EXISTS oe_fills_user_order_key ON oe_fills (user_id, order_id, executed_at_ms DESC, trade_id DESC);
+    me_timestamp_us BIGINT NOT NULL, PRIMARY KEY (trade_id, order_id));
+CREATE INDEX IF NOT EXISTS oe_fills_user_key ON oe_fills (user_id, executed_at_us DESC, trade_id DESC, order_id DESC);
+CREATE INDEX IF NOT EXISTS oe_fills_user_market_key ON oe_fills (user_id, market_id, executed_at_us DESC, trade_id DESC, order_id DESC);
+CREATE INDEX IF NOT EXISTS oe_fills_user_order_key ON oe_fills (user_id, order_id, executed_at_us DESC, trade_id DESC);
 CREATE OR REPLACE VIEW gateway_order_history_v1 AS SELECT order_id, user_id, client_order_id, market_id, side, type,
     time_in_force, price, stop_price, quantity, filled_quantity, remaining_quantity, status, reason, me_reason, me_order_id,
-    hold_asset_id, hold_amount, hold_remaining, created_at_ms, updated_at_ms FROM oe_orders;
+    hold_asset_id, hold_amount, hold_remaining, created_at_us, updated_at_us FROM oe_orders;
 CREATE OR REPLACE VIEW gateway_fills_v1 AS SELECT trade_id, order_id, user_id, market_id, side, price, quantity, maker,
-    executed_at_ms FROM oe_fills;
+    executed_at_us FROM oe_fills;
 CREATE OR REPLACE VIEW gateway_history_heartbeat_v1 AS SELECT singleton, beat_at, applied_order_id,
     applied_seq AS applied_event_seq, epoch FROM oe_projection_state WHERE beat_at IS NOT NULL;
 """
@@ -247,7 +247,7 @@ def order_columns(e):
             'reason': None if e['reason'] == 'NONE' else e['reason'],
             'me_reason': None if e['me_reason'] == ME_REASON_NONE else e['me_reason'],
             'me_order_id': e['leg'] or None, 'hold_asset_id': e['hold_asset'], 'hold_amount': e['hold_amount'],
-            'hold_remaining': e['hold_remaining'], 'created_at_ms': e['created_ms'], 'updated_at_ms': e['updated_ms']}
+            'hold_remaining': e['hold_remaining'], 'created_at_us': e['created_us'], 'updated_at_us': e['updated_us']}
 
 
 def is_fill(e):
@@ -267,7 +267,7 @@ def batch_sql(events, applied, token, liquidity_of):
         liquidity = liquidity_of(e)
         out.append('INSERT INTO oe_order_events VALUES (' + ', '.join(lit(v) for v in (
             seq, e['order'], e['user'], e['kind'], e['status'], e['log_position'], liquidity, 0, 0, 0, 0, e['trade'],
-            e['last_price'], e['last_qty'], e['hold_remaining'], e['updated_ms'], payload(e))) + ')')
+            e['last_price'], e['last_qty'], e['hold_remaining'], e['updated_us'], payload(e))) + ')')
         cols = order_columns(e)
         cols.update(last_event_seq=seq, last_log_position=e['log_position'])
         names = list(cols)
@@ -278,7 +278,7 @@ def batch_sql(events, applied, token, liquidity_of):
         if is_fill(e):
             out.append('INSERT INTO oe_fills VALUES (' + ', '.join(lit(v) for v in (
                 e['trade'], e['order'], e['user'], e['market'], e['side'], e['last_price'], e['last_qty'],
-                liquidity == 'MAKER', e['updated_ms'], seq, e['log_position'], 0, 0, 0, 0)) + ')')
+                liquidity == 'MAKER', e['updated_us'], seq, e['log_position'], 0, 0, 0, 0)) + ')')
         top_order = max(top_order, e['order'])
         last = seq
     log_position = events[-1]['log_position'] if events else 0

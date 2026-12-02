@@ -315,7 +315,7 @@ public final class CoreProbeTest {
                 check(row.displayQty > 0 && row.displayQty < row.quantity, "iceberg without a display slice: " + row.toJson());
             }
             if (row.tif.equals("GTD")) {
-                check(row.expires == row.scheduledNs / 1_000_000L + 5_000, "GTD expires is not 5 s after the send: " + row.toJson());
+                check(row.expires == row.scheduledNs / 1_000L + 5_000_000L, "GTD expiresAtUs is not 5 s after the send in epoch microseconds: " + row.toJson());
             }
             check(row.price == 0 || (row.price >= 1_000_000L && row.price <= 10_000_000_000L && row.price % 1_000_000L == 0),
                     "price outside the ME band or off tick: " + row.toJson());
@@ -616,7 +616,7 @@ public final class CoreProbeTest {
                 .logPosition(0).orderId(order).userId(1).marketId(1).eventKind(kind).status(status).reason(CoreRejectReason.NONE)
                 .side(Side.BUY).orderType(OrderType.LIMIT).timeInForce(TimeInForce.GTC).price(1).stopPrice(0).quantity(1)
                 .filledQty(filled).remainingQty(0).lastPrice(0).lastQty(0).tradeId(0).meOrderId(0).holdAssetId(0).holdAmount(0)
-                .holdRemaining(0).clientOrderIdHigh(0).clientOrderIdLow(0).createdAtMs(0).updatedAtMs(0).meReason((short) 255)
+                .holdRemaining(0).clientOrderIdHigh(0).clientOrderIdLow(0).createdAtUs(0).updatedAtUs(0).meReason((short) 255)
                 .encodedLength();
     }
 
@@ -960,11 +960,11 @@ public final class CoreProbeTest {
         };
         int n = MessageHeaderEncoder.ENCODED_LENGTH + new OrderAckEncoder().wrapAndApplyHeader(BUF, 0, HDR).correlationId(77)
                 .requestIdHigh(1).requestIdLow(2).orderId(9).userId(1).marketId(1).status(OrderStatus.PENDING_NEW)
-                .duplicate(BoolFlag.TRUE).holdAssetId(0).holdAmount(5).acceptedAtMs(0).eventSeq(1).encodedLength();
+                .duplicate(BoolFlag.TRUE).holdAssetId(0).holdAmount(5).acceptedAtUs(0).eventSeq(1).encodedLength();
         p.listener.onMessage(1, 1, BUF, 0, n, null);
         n = MessageHeaderEncoder.ENCODED_LENGTH + new OrderRejectEncoder().wrapAndApplyHeader(BUF, 0, HDR).correlationId(78)
                 .requestIdHigh(1).requestIdLow(3).userId(1).orderId(0).marketId(1).refTemplateId(50)
-                .reason(CoreRejectReason.TOO_MANY_PENDING_REQUESTS).meReason((short) 255).detail(256).rejectedAtMs(0).encodedLength();
+                .reason(CoreRejectReason.TOO_MANY_PENDING_REQUESTS).meReason((short) 255).detail(256).rejectedAtUs(0).encodedLength();
         p.listener.onMessage(1, 1, BUF, 0, n, null);
         p.listener.onMessage(1, 1, BUF, 0, eventFrame(4, 9, EventKind.FILL, OrderStatus.PARTIALLY_FILLED, 3), null);
         check(calls.equals(List.of("ack 77 9 true PENDING_NEW", "reject 78 TOO_MANY_PENDING_REQUESTS 256",
@@ -1030,7 +1030,7 @@ public final class CoreProbeTest {
                     .status(OrderStatus.NEW).reason(CoreRejectReason.NONE).side(Side.BUY).orderType(OrderType.LIMIT)
                     .timeInForce(TimeInForce.GTC).price(1).stopPrice(0).quantity(3).filledQty(0).remainingQty(3).lastPrice(0)
                     .lastQty(0).tradeId(0).meOrderId(0).holdAssetId(0).holdAmount(3).holdRemaining(3).clientOrderIdHigh(0)
-                    .clientOrderIdLow(0).createdAtMs(0).updatedAtMs(0).meReason((short) 255);
+                    .clientOrderIdLow(0).createdAtUs(0).updatedAtUs(0).meReason((short) 255);
         }
         return MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength();
     }
@@ -1070,7 +1070,7 @@ public final class CoreProbeTest {
         check(row.startsWith("{\"seq\":11,\"order\":111,\"kind\":\"ACK_NEW\"") && row.endsWith("\"me_reason\":255}"),
                 "full row " + row);
         for (final String k : new String[] {"user", "market", "side", "type", "tif", "price", "stop_price", "last_price",
-                "last_qty", "hold_asset", "client_order_id_high", "client_order_id_low", "created_ms", "updated_ms", "me_reason",
+                "last_qty", "hold_asset", "client_order_id_high", "client_order_id_low", "created_us", "updated_us", "me_reason",
                 "log_position"}) {
             check(row.contains("\"" + k + "\":"), "full row lacks " + k);
         }
@@ -1101,7 +1101,7 @@ public final class CoreProbeTest {
         p.listener = p.new Listener();
         p.listener.expectCorrelation = 6;
         final CoreConfigReportEncoder e = new CoreConfigReportEncoder().wrapAndApplyHeader(BUF, 0, HDR).correlationId(6)
-                .configVersion(3).behaviorVersion(3).limitsVersion(0).requestTtlMs(900_000).requestPerUserCap(256)
+                .configVersion(1).behaviorVersion(4).maxWireVersion(11).limitsVersion(0).requestTtlMs(900_000).requestPerUserCap(256)
                 .orderEventRingCapacity(65_536).gateState(GateState.OPEN).asOfLogPosition(128).genesisId(4242424242424242L);
         e.gateReasons().clear();
         final CoreConfigReportEncoder.MarketsEncoder m = e.marketsCount(1).next().marketId(1).symbol("BTC-USD").baseAssetId(1)
@@ -1114,6 +1114,7 @@ public final class CoreProbeTest {
         check(row.contains("\"requestTtlMs\":900000") && row.contains("\"requestPerUserCap\":256")
                 && row.contains("\"orderEventRingCapacity\":65536") && row.contains("\"symbol\":\"BTC-USD\"")
                 && row.contains("\"minQuantity\":1") && row.contains("\"riskConfigVersion\":2") && row.contains("\"code\":\"USD\"")
-                && row.contains("\"gateState\":\"OPEN\"") && row.contains("\"genesisId\":4242424242424242"), "config report " + p.rows);
+                && row.contains("\"gateState\":\"OPEN\"") && row.contains("\"genesisId\":4242424242424242")
+                && row.contains("\"maxWireVersion\":11"), "config report " + p.rows);
     }
 }

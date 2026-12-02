@@ -1,5 +1,5 @@
 {
- "money_schema_version": 9,
+ "money_schema_version": 11,
  "note": "Alternate-night plan, the embedded set (nightly.py --alternate, first file): the default plan (nightly-cut.json) in its order, then five replica drills with the engines and the replica embedded (re-bootstrap on shadow-anyverified). The other four embedded replica drills (member kill -9, peer loss, the shadow catalog and leader loss) run in the external set, which has the room: the sets are balanced by measured walls. Night bound NIGHTLY_BOUND_S. The gateway session drills (gateway-kill-restart, stream-slow-consumer, gateway-session-timeout) run here embedded; the external set runs all five gateway drills external plus fill-visibility-core and tick-live-path embedded, so every gateway drill runs in both modes every 48 h.",
  "entries": [
   {
@@ -51,18 +51,6 @@
    "scenario": "core-drill-a04-one-bridge-halt"
   },
   {
-   "kind": "s17-a05",
-   "scenario": "core-drill-a05-fwd-upgrade"
-  },
-  {
-   "kind": "s17-a05",
-   "scenario": "core-drill-a05-fwd-kill"
-  },
-  {
-   "kind": "s17-a05",
-   "scenario": "core-drill-a05-bridge-upgrade"
-  },
-  {
    "kind": "s17",
    "scenario": "core-drill-a06-two-forwarders-ticks"
   },
@@ -87,18 +75,6 @@
    "scenario": "core-drill-a03-lifetime"
   },
   {
-   "kind": "s17-a05-embedded",
-   "scenario": "core-drill-a05-fwd-upgrade"
-  },
-  {
-   "kind": "s17-a05-reverse",
-   "scenario": "core-drill-a05-fwd-upgrade"
-  },
-  {
-   "kind": "s17-a05-reverse",
-   "scenario": "core-drill-a05-bridge-upgrade"
-  },
-  {
    "kind": "s17-red-a03",
    "scenario": "core-red-a03"
   },
@@ -109,10 +85,6 @@
   {
    "kind": "s17-ctl-edk-cnctimeout",
    "scenario": "core-control-edk-cnctimeout"
-  },
-  {
-   "kind": "s17-a05-keep",
-   "scenario": "core-drill-a05-keep"
   },
   {
    "kind": "s17-red1",

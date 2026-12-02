@@ -21,7 +21,7 @@ The invariants, each exact for every user:
                    written from it). The money history is judged only when it is at the core's money journal head
                    (core_journal_seq of --core-metrics): behind the head, or with no head read, it is INDETERMINATE.
                    A funding file carries no journal position: the caller answers for its instant.
-                   A money history that age retention has cut (the projector's money_history_prune_v1) keeps the sums
+                   A money history that age retention has cut (the projector's money_history_prune_v2) keeps the sums
                    of the deleted deposits and withdrawals in money_journal_pruned_totals: they are read in the same
                    statement as the stored rows and added, so the result is the same before and after a delete, and
                    the check says how many movements below which journal seq come from those totals. A history cut

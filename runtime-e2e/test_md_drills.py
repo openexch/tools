@@ -16,14 +16,14 @@ import nightly
 from test_smoke_core import marketdata_fixture, marketdata_manifest
 
 
-def trade(tid, seq, price=90, qty=1, buy=True, ts=1_800_000_000_000, market=1):
+def trade(tid, seq, price=90, qty=1, buy=True, ts=1_800_000_000_000_000, market=1):
     return {'type': 'trade', 'trade_id': tid, 'journal_seq': seq, 'market': market, 'price': price, 'quantity': qty,
-            'taker_is_buy': buy, 'timestamp': ts, 'me_epoch': 7}
+            'taker_is_buy': buy, 'cluster_time_us': ts, 'me_epoch': 7}
 
 
-def row(tid, seq, price=90, qty=1, buy=True, ts=1_800_000_000_000, market=1):
+def row(tid, seq, price=90, qty=1, buy=True, ts=1_800_000_000_000_000, market=1):
     return {'trade_id': tid, 'journal_seq': seq, 'market_id': market, 'price': price, 'quantity': qty, 'taker_is_buy': buy,
-            'executed_at_ms': ts}
+            'executed_at_us': ts}
 
 
 def frame(ns, **body):
@@ -165,9 +165,9 @@ class HistoryLinesTest(unittest.TestCase):
         self.assertTrue(md.history_line({}, [])['inconclusive'])
 
     def test_candles_are_a_function_of_the_trade_set(self):
-        base = 1_800_000_000_000 - 1_800_000_000_000 % 86_400_000
-        rows = [row(1, 3, price=90, qty=2, ts=base + 1000), row(2, 4, price=95, qty=1, ts=base + 2000),
-                row(3, 5, price=91, qty=3, ts=base + 61_000)]
+        base = 1_800_000_000_000_000 - 1_800_000_000_000_000 % 86_400_000_000      # epoch microseconds
+        rows = [row(1, 3, price=90, qty=2, ts=base + 1_000_000), row(2, 4, price=95, qty=1, ts=base + 2_000_000),
+                row(3, 5, price=91, qty=3, ts=base + 61_000_000)]
         candles = md.candles_of(rows)
         self.assertEqual(len(candles), 2 + 5)                       # two 1m buckets, one bucket of each wider interval
         day = candles[(1, 86400, base)]
@@ -178,14 +178,23 @@ class HistoryLinesTest(unittest.TestCase):
         # the order of the input does not matter: journal order is restored
         self.assertEqual(md.candles_of(list(reversed(rows))), candles)
         big = [row(1, 3, price=10 ** 12, qty=10 ** 12)]
-        self.assertEqual(md.candles_of(big)[(1, 60, 1_800_000_000_000 - 1_800_000_000_000 % 60_000)]['volume_quote'], 10 ** 24)
-        stored = [dict(market_id=k[0], interval_s=k[1], bucket_start_ms=k[2], **v) for k, v in candles.items()]
+        self.assertEqual(md.candles_of(big)[(1, 60, 1_800_000_000_000_000 - 1_800_000_000_000_000 % 60_000_000)]['volume_quote'],
+                         10 ** 24)
+        # a millisecond bucket key is not a microsecond one: the same trades in ms would land in other buckets
+        self.assertNotIn((1, 60, base // 1000), candles)
+        stored = [dict(market_id=k[0], interval_s=k[1], bucket_start_us=k[2], **v) for k, v in candles.items()]
         self.assertTrue(md.candles_line(rows, stored)['holds'])
         stored[0] = dict(stored[0], close=1)
         self.assertEqual(md.candles_line(rows, stored)['text'], 'candles differ from the trade set')
 
 
 class FeedLinesTest(unittest.TestCase):
+    def test_skew_is_receive_time_minus_the_journal_microseconds(self):
+        ts = 1_800_000_000_000_000                                   # the journal's clusterTimeUs
+        journal = {1: trade(1, 3, ts=ts), 2: trade(2, 4, ts=ts + 1_000)}
+        frames = [tape(ts * 1000 + 5_000_000, 1), tape((ts + 1_000) * 1000 + 7_500_000, 2)]
+        self.assertEqual(md.skew(frames, journal), {'n': 2, 'p50_ms': 7.5, 'p99_ms': 7.5, 'max_ms': 7.5})
+
     def test_one_trade_twice_on_one_connection(self):
         frames = [{'recv_ns': 1, 'connect': 'x'}, tape(2, 1, 2), tape(3, 3), {'recv_ns': 4, 'close': 'x'},
                   {'recv_ns': 5, 'connect': 'x'}, tape(6, 3, 4)]
@@ -246,14 +255,14 @@ class KindsTest(unittest.TestCase):
                 self.assertEqual(entry['defines'], spec['marketdata_defines'])
                 self.assertIsNone(m['artifacts']['marketdata'])
                 self.assertEqual(m['slot_artifacts']['md0'], 'marketdata_nc')
-                self.assertEqual(release_cut.check(m, builder.world.m, 'rig', old_pins=builder.world.pins).items, [])
-                refused = release_cut.check(m, builder.world.m, 'product', old_pins=builder.world.pins).items
+                self.assertEqual(release_cut.check(m, builder.world.m, 'rig').items, [])
+                refused = release_cut.check(m, builder.world.m, 'product').items
                 self.assertTrue(any(r == 'K3' for r, _ in refused), refused)
         # a test build whose tree carries another define is refused
         _, m = builder.built('cps-mdnc-epoch')
         tree = Path(m['artifacts']['marketdata_nc']['path']).parent.parent
         (tree / 'CMakeCache.txt').write_text('CMAKE_CXX_FLAGS:STRING=-DMD_NC_NO_EPOCH_CHECK -DMD_NC_COMMIT_SPLIT\n')
-        found = release_cut.check(m, builder.world.m, 'rig', old_pins=builder.world.pins).items
+        found = release_cut.check(m, builder.world.m, 'rig').items
         self.assertTrue(any('is not the defines' in t for _, t in found), found)
         # and one of another gateway commit
         other = tree / 'bin/oe-marketdata'
@@ -261,7 +270,7 @@ class KindsTest(unittest.TestCase):
         bad = copy.deepcopy(m)
         import hashlib
         bad['artifacts']['marketdata_nc']['sha256'] = hashlib.sha256(other.read_bytes()).hexdigest()
-        found = release_cut.check(bad, builder.world.m, 'rig', old_pins=builder.world.pins).items
+        found = release_cut.check(bad, builder.world.m, 'rig').items
         self.assertTrue(any('is not a build of the cut\'s gateway' in t for _, t in found), found)
 
     def test_a_test_build_needs_its_defines(self):

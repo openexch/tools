@@ -16,7 +16,7 @@ Field map (sample field <- PG column; ``derived`` is computed from PG rows only;
     stop_price <- stop_price (NULL: 0)                      quantity <- quantity       filled <- filled_quantity
     remaining <- remaining_quantity                         hold_asset <- hold_asset_id
     hold_amount <- hold_amount   me_order_id <- me_order_id (NULL: 0)
-    absent: display_qty, expires_at_ms, hidden_qty, slice_seq, budget
+    absent: display_qty, expires_at_us, hidden_qty, slice_seq, budget
   core_events (oe_order_events in journal_seq order)
     seq <- journal_seq           order <- order_id          kind <- event              status <- status
     trade <- trade_id            hold_remaining <- hold_remaining                      log_position <- core_log_position
@@ -44,7 +44,7 @@ LIVE_MAP = {'order': 'order_id', 'user': 'user_id', 'market': 'market_id', 'stat
             'filled': 'filled_quantity', 'remaining': 'remaining_quantity', 'hold_asset': 'hold_asset_id',
             'hold_amount': 'hold_amount', 'me_order_id': 'me_order_id'}
 LIVE_NULL_ZERO = {'price', 'stop_price', 'me_order_id'}
-LIVE_ABSENT = ('display_qty', 'expires_at_ms', 'hidden_qty', 'slice_seq', 'budget')
+LIVE_ABSENT = ('display_qty', 'expires_at_us', 'hidden_qty', 'slice_seq', 'budget')
 EVENT_MAP = {'seq': 'journal_seq', 'order': 'order_id', 'kind': 'event', 'status': 'status', 'trade': 'trade_id',
              'hold_remaining': 'hold_remaining', 'log_position': 'core_log_position'}
 EVENT_DERIVED = {'filled': 'running sum of last_qty over the order FILL records'}

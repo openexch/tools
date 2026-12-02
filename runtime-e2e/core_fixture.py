@@ -34,7 +34,9 @@ import journal_decode
 ENGINE_COMMON = {'CLUSTER_PORT_STRIDE': '100', 'BASE_DIR': '/data/state', 'TRANSPORT_DRIVER_MODE': 'embedded',
                  'TRANSPORT_IDLE_MODE': 'backoff', 'TRANSPORT_TERM_LENGTH': '1m', 'TRANSPORT_LOG_TERM_LENGTH': '1m',
                  'TRANSPORT_SNAPSHOT_TERM_LENGTH': '1m', 'MATCH_ENGINE_BOOK_CAPACITY': '4096',
-                 'SNAPSHOT_LOG_BYTES': '1073741824', 'SNAPSHOT_INTERVAL_MINUTES': '5'}
+                 'SNAPSHOT_LOG_BYTES': '1073741824', 'SNAPSHOT_INTERVAL_MINUTES': '5',
+                 # cluster-kit 0.1.43: the consensus clock's unit, required (no default), exactly us
+                 'CLUSTER_TIME_UNIT': 'us'}
 # The staged aeronmd deletes its dir on start and shutdown so that a restart of a killed
 # container (the tmpfs /dev/shm survives a kill) never attaches the new process to the dead driver's cnc.dat.
 DRIVER_ENV = {'AERON_DIR_DELETE_ON_START': '1', 'AERON_DIR_DELETE_ON_SHUTDOWN': '1'}
@@ -60,7 +62,7 @@ LIFE2_CORE_ORDER = [step for step in GENESIS_ORDER if step[0] != 'me_genesis']
 STOP_BOUND_S = {'forwarder': 3, 'bridge': 10, 'engine': 15, 'projector': 10, 'replica': 15, 'projection': 10, 'marketdata': 10}
 FORWARDER_STOP_CONTRACT_S = 1.0
 SESSION_WINDOW_S = 10.0          # the core's session timeout a killed forwarder's session outlives it by
-READY_AFTER_KILL_S = 5.0         # The ready_after_kill bound, a setting (measured 1.12 s in DR-A05)
+READY_AFTER_KILL_S = 5.0         # The ready_after_kill bound, a setting (measured 1.12 s)
 REPLACE_READY_BOUND_S = 60       # stops a hung replacement wait; not a line
 GENESIS_CAPTURE_SETTLE_S = 15         # a follower appends the committed CoreConfig frames within this after the genesis
 REGENESIS_HEAL_BOUND_S = 900     # a stopped or fenced role stays a fault target across both regenesis scopes and the halt phase
@@ -681,15 +683,10 @@ class CoreFixture(Fixture):
         assert_production_timeouts(environment or {}, self.allowed_env(), self.timeout_exempt())
         if any(core_contracts.JVM_TIMEOUT.search(str(a)) for a in command):
             raise Violation('refusing a JVM timeout override for ' + name)
-        # A seeded member (seed_state) or a slot replaced with keep_state starts on the dir already in place
-        prepared = (name in (self.registry.get('seeded') or {}) or name in (self.registry.get('kept_state') or {})
-                    or name in (self.registry.get('prepared_state') or {}))
-        bound = (self.registry.get('bound_state') or {}).get(name)     # A member bound to another fixture's root
+        # a slot whose state dir was prepared before its start starts on the dir already in place
+        prepared = name in (self.registry.get('prepared_state') or {})
         state = self.root / 'state' / name
-        if bound:
-            state = Path(bound)
-        else:
-            state.mkdir(parents=True, exist_ok=prepared)
+        state.mkdir(parents=True, exist_ok=prepared)
         limits = self.m['limits']
         role = sidecar or name           # a sidecar runs on its slot's CPUs, memory and shm settings
         memory_mb = (limits.get('memory_mb_by_role') or {}).get(name, (limits.get('memory_mb_by_role') or {}).get(role, limits['memory_mb']))
@@ -830,6 +827,7 @@ class CoreFixture(Fixture):
                'TRANSPORT_LOG_TERM_LENGTH': ENGINE_COMMON['TRANSPORT_LOG_TERM_LENGTH'],
                'ARCHIVE_SEGMENT_LENGTH': ARCHIVE_SEGMENT_LENGTH_SETTING,
                'TRANSPORT_IDLE_MODE': ENGINE_COMMON['TRANSPORT_IDLE_MODE'], 'TRANSPORT_DRIVER_MODE': 'embedded',
+               'CLUSTER_TIME_UNIT': ENGINE_COMMON['CLUSTER_TIME_UNIT'],
                'CORE_AUTH_CREDENTIAL': self.keys.credential('shadow0', 'ae')}
         env.update(core_contracts.REPLICA_KINDS.get(self.m.get('manifest_kind'), {}).get('replica', {}))
         if self.engine_driver() == 'external':
@@ -1177,7 +1175,6 @@ class CoreFixture(Fixture):
                 for slot in sorted(core_contracts.GATEWAY_SLOTS):
                     self.slots[slot] = {'state': 'NOT_STARTED', 'reason': 'bare boot: no CoreConfig, a gateway is never ready'}
             else:
-                self.core_behavior_step()
                 self.start_gateway_slots()
                 boot['phases']['gateway_slots_ns'] = time.time_ns()
                 if self.projection_slots and not getattr(self, 'projection_deferred', False):
@@ -1389,8 +1386,8 @@ class CoreFixture(Fixture):
             raise Inconclusive('the core genesis binds the ME epoch through a bridge; both bridge slots are empty')
 
     def core_genesis(self, plan):
-        """Step 7: CoreConfig 1 -> 2 -> 3, OPEN GLOBAL retried until the bridge binds the epoch. users = 0: no
-        fire-and-forget deposits (T1C:269-281); the oracle-grade funding is step 9."""
+        """Step 7: the genesis CoreConfig 1 ADOPTed at behaviour 4 (the pinned ItCoreDriver), OPEN GLOBAL retried until the
+        bridge binds the epoch. users = 0: no fire-and-forget deposits (T1C:269-281); the oracle-grade funding is step 9."""
         self._driver('t1_core_driver', 'ItCoreDriver', 'genesis', PROBE_AERON_DIR, self._ingress('ae'),
                      self.genesis_id(self.life('core')), plan.get('ledger_capacity', 100_000), 0, 'via-bridge')
 
@@ -1399,33 +1396,6 @@ class CoreFixture(Fixture):
         10^18, the driver sends 1_000_000_000_000_000L = 10^15: the tables differed, so the driver's re-run met STALE at
         CoreConfig 1, CoreConfigStateMachine.java:94-98 at eb559a7)."""
         return t1_market_rows(Path(self.m['t1_core_driver']['source_path']).read_text())
-
-    def core_config(self, version, genesis_id=None):
-        """One CoreConfig through ``CoreProbe core-config`` on the ADMIN principal, with the values the
-        genesis driver sends (configVersion = behaviorVersion = version, the genesisId, its market rows), so a later driver run
-        meets an equal record (DUPLICATE). Returns [version, AdminAck result name]."""
-        gid = genesis_id or self.genesis_id(self.life('core'))
-        meaning, reply = self.core('core-config', 'probe-admin', version=version, behavior=version, genesis=gid, **self.t1_market())
-        acks = [r for r in (reply or {}).get('replies') or [] if r.get('t') == 'AdminAck']
-        if not acks:
-            raise Inconclusive(f'CoreConfig {version}: no AdminAck ({meaning})')
-        return [version, acks[-1]['result']]
-
-    def core_genesis_partial(self, plan, stop_after, genesis_id=None):
-        """X-A2: the core genesis stopped after CoreConfig ``stop_after`` (1 or 2): the driver switch ``-Dt1.maxv=k`` as a
-        harness option (the driver's three frames leave within 70 ms, so an outside kill cannot stop it)."""
-        if stop_after not in (1, 2):
-            raise Violation('a partial genesis stops after CoreConfig 1 or 2, got ' + repr(stop_after))
-        results = [self.core_config(v, genesis_id) for v in range(1, stop_after + 1)]
-        row = {'stop_after': stop_after, 'genesis_id': genesis_id or self.genesis_id(self.life('core')), 'results': results}
-        self.registry['partial_genesis'] = row; self.save()
-        return row
-
-    def core_genesis_finish(self, plan, genesis_id=None):
-        """X-A2 recovery: CoreConfig 3 only, measured."""
-        row = {'genesis_id': genesis_id or self.genesis_id(self.life('core')), 'results': [self.core_config(3, genesis_id)]}
-        self.registry['finish_genesis'] = row; self.save()
-        return row
 
     def configure_risk(self, plan):
         """Step 8: an explicit RiskConfig per market, recorded as sample.risk."""
@@ -1519,61 +1489,6 @@ class CoreFixture(Fixture):
             self.slots[slot] = self.start_or_restart_slot(slot)
         for slot in ('shadow0',):
             self.slots[slot] = self.start_slot(slot)
-
-    def bind_member_states(self, state_dir, members=ENGINES):
-        """The members' /data are the dirs of
-        ``state_dir`` (another fixture's state, wiped by the precheck's list), linked as ``state/<member>`` so every reader of
-        this fixture's state root sees them. Each dir must exist and be empty; a member already started is refused."""
-        for member in members:
-            target = Path(state_dir) / member
-            if member in self.registry['containers']:
-                raise Violation(f'bind_member_states refuses {member}: already started')
-            if not target.is_dir():
-                raise Violation(f'bind_member_states: {target} does not exist')
-            if any(target.iterdir()):
-                raise Violation(f'bind_member_states: {target} is not empty (the forward order runs on wiped roots)')
-            link = self.root / 'state' / member
-            link.parent.mkdir(parents=True, exist_ok=True)
-            if link.exists() or link.is_symlink():
-                raise Violation(f'bind_member_states: {link} exists')
-            link.symlink_to(target.resolve(), target_is_directory=True)
-            self.registry.setdefault('bound_state', {})[member] = str(target.resolve())
-        self.save()
-        return dict(self.registry['bound_state'])
-
-    # ---------------------------------------------------------------- seeds
-
-    def seed_state(self, role, src, recorded_sha256, witness=None, parts=None):
-        """Copy a member's state dir from a stopped earlier run into ``state/<role>`` before the member starts. Refused: a
-        member already started, a missing source, a source whose tree hash (sha256 over sorted relative paths and file sha256)
-        differs from the recorded one. ``parts`` copies only those subtrees (X-7: the ME journal archive). The hash and the
-        non-vacuity ``witness`` go in the fault witness."""
-        from legacy_tag import tree_hash
-        if role not in ENGINES:
-            raise Violation('seed_state seeds an engine member only: ' + role)
-        if role in self.registry['containers']:
-            raise Violation(f'seed_state refuses {role}: the member was already started (a seed goes in before the start)')
-        src = Path(src)
-        if not src.is_dir():
-            raise Inconclusive(f'seed source missing: {src}')
-        tree = tree_hash(src)
-        if tree['sha256'] != recorded_sha256:
-            raise Inconclusive(f'seed tree hash differs from the recorded one: {src} {tree["sha256"]} != {recorded_sha256}')
-        dest = self.root / 'state' / role
-        if dest.exists():
-            raise Violation('seed_state needs a fresh member state dir: ' + str(dest))
-        if parts:
-            dest.mkdir(parents=True)
-            for part in parts:
-                if (src / part).exists():
-                    shutil.copytree(src / part, dest / part, symlinks=True)
-        else:
-            shutil.copytree(src, dest, symlinks=True)
-            if tree_hash(dest)['sha256'] != tree['sha256']:
-                raise Inconclusive(f'seed copy of {role} differs from its source')
-        row = {'source': str(src), 'tree': tree, 'parts': list(parts) if parts else None, 'witness': witness}
-        self.registry.setdefault('seeded', {})[role] = row; self.save()
-        return self.record_fault({'kind': 'seed_state', 'target': role, **row})
 
     # ---------------------------------------------------------------- slots
 
@@ -1756,21 +1671,6 @@ class CoreFixture(Fixture):
             self.registry['gateway_faucet_caps'] = {str(k): v for k, v in caps.items()}
             self.save()
         return dict(caps)
-
-    def core_behavior_step(self):
-        """A gateway kind runs the core at its kind's behaviour version (default 4: a create's requestId lookup runs before
-        the gate, so a stored acceptance is answered again under a closed gate). The genesis ladder ends at 3; the step to 4
-        is one more CoreConfig with the same tables, taken with the gate open (CoreConfigStateMachine: no precondition).
-        Recorded with the core's answer; a kind that names 3 stays there (the control of the stored-acceptance rule)."""
-        spec = core_contracts.GATEWAY_KINDS.get(self.m.get('manifest_kind')) or {}
-        target = spec.get('behavior', core_contracts.GATEWAY_CORE_BEHAVIOR)
-        steps = [self.core_config(v) for v in range(4, target + 1)]
-        bad = [r for r in steps if r[1] != 'ACCEPTED']
-        self.registry['core_behavior'] = {'target': target, 'steps': steps}
-        self.save()
-        if bad:
-            raise Inconclusive(f'core behaviour step refused: {bad}')
-        return steps
 
     def gateway_users(self):
         """The users whose API keys the gateway and stream slots load (GATEWAY_API_KEYS_FILE): the drill's, set before
@@ -2559,14 +2459,11 @@ class CoreFixture(Fixture):
             raise Inconclusive(f'polite stop exited {code}: {name}')
         return witness
 
-    def replace_slot(self, slot, artifact, after_kill=False, keep_state=False):
+    def replace_slot(self, slot, artifact, after_kill=False):
         """The only way a slot's binary changes. The slot must be stopped or exited; its state dir is kept as
         ``state/<slot>.gen<n>`` and its log as ``logs/<slot>.gen<n>.log``, the container is removed, the slot restarts from
         ``artifact`` (same env, key id and IP). ``after_kill``: a replacement that exits 78 (F7_REJECTED) inside the 10 s
-        session window is witnessed and started once more after the window. The fault row closes on /ready 200.
-        ``keep_state`` (A05-keep): the slot's state dir stays in place for the new binary, as a production unit
-        restart does; the old container's log is still kept as evidence. In embedded mode the driver dir lives in the removed
-        container's own /dev/shm tmpfs and cannot survive the replacement in this rig (recorded in the witness)."""
+        session window is witnessed and started once more after the window. The fault row closes on /ready 200."""
         if slot not in ('fwd0', 'fwd1', 'bridge0', 'bridge1'):
             raise Violation('replace_slot swaps a forwarder or bridge slot only: ' + slot)
         if self.m['artifacts'].get(artifact) is None:
@@ -2589,14 +2486,9 @@ class CoreFixture(Fixture):
         gen = 1
         while (state / f'{slot}.gen{gen}').exists():
             gen += 1
-        while keep_state and (self.root / 'logs' / f'{slot}.gen{gen}.log').exists():
-            gen += 1
         logs = self.command(['docker', 'logs', '--timestamps', cid], check=False)
         (self.root / 'logs' / f'{slot}.gen{gen}.log').write_text(redact(logs.stdout + logs.stderr, self.secret_values))
-        if keep_state:
-            self.registry.setdefault('kept_state', {})[slot] = {'generation': gen, 'state_dir': str(state / slot)}
-        else:
-            (state / slot).rename(state / f'{slot}.gen{gen}')
+        (state / slot).rename(state / f'{slot}.gen{gen}')
         self.inspect('container', cid)
         self.command(['docker', 'rm', cid])
         del self.registry['containers'][slot]
@@ -2613,14 +2505,7 @@ class CoreFixture(Fixture):
         witness = {'kind': 'replace_slot', 'target': slot, 'generation': gen, 'after_kill': after_kill,
                    'old': {'artifact': old_name, 'sha256': old['sha256'], 'source_sha': old['source_sha']},
                    'new': {'artifact': artifact, 'sha256': new['sha256'], 'source_sha': new['source_sha']},
-                   'build_health': build, 'f7_rejected': f7, 'ready_after_s': ready_s, 'keep_state': keep_state}
-        if keep_state:
-            _, mode = self.slot_binary(slot)
-            witness['state_dir'] = str(state / slot)
-            witness['driver_dir'] = (f'/dev/shm/aeron-{slot}: the staged aeronmd deletes its dir on start (DRIVER_ENV)'
-                                     if mode == 'external' else
-                                     f'{EMBEDDED_DIRS["fwd" if slot.startswith("fwd") else "bridge"]}: in the removed container\'s '
-                                     '/dev/shm tmpfs, not kept across a container replacement in the rig')
+                   'build_health': build, 'f7_rejected': f7, 'ready_after_s': ready_s}
         if after_kill:
             witness.update(ready_after_kill_s=round(self.clock() - killed['at'], 3), ready_after_kill_bound_s=READY_AFTER_KILL_S)
         return self.record_fault(witness)

@@ -39,7 +39,7 @@ def _create(req, user, side, type_, price, qty, order, hold_asset, hold_amount, 
 def _tap(seq, order, attempt, kind, user, price, qty, old_leg=0, budget=0):
     code = {'CREATE': 0, 'CANCEL': 1, 'AMEND': 2}[kind]
     return {'seq': seq, 'id_high': order, 'id_low': attempt << 2 | code, 'kind': kind, 'order': order, 'user': user,
-            'old_leg': old_leg, 'market': 1, 'price': price, 'quantity': qty, 'budget': budget, 'at_ms': 1_000 + seq}
+            'old_leg': old_leg, 'market': 1, 'price': price, 'quantity': qty, 'budget': budget, 'at_us': 1_000_000 + seq}
 
 
 def _outcome(tap, leg, result=0, position=None):

@@ -105,7 +105,7 @@ HISTORY_READER_GROUP = 'oe_history_reader'
 # The money database's read group of the balance movements view (core-projector V002 grants SELECT on the view to it and
 # creates it only when the migrating role may create roles; like the console, the fixture creates it first, NOLOGIN)
 MONEY_READER_GROUP = 'oe_money_reader'
-# The group that holds EXECUTE on the schemas' own age deletes (the core projector's money_history_prune_v1); the
+# The group that holds EXECUTE on the schemas' own age deletes (the core projector's money_history_prune_v2); the
 # retention role is its member. A schema file grants to it and cannot create it (its login has no CREATEROLE)
 HISTORY_PRUNER_GROUP = 'oe_history_pruner'
 HISTORY_READER_LOGIN = GATEWAY_LOGIN
@@ -183,8 +183,8 @@ TABLE_OWNERS = {
     'r01_money': {'tables': {t: MONEY_PROJECTOR_LOGIN for t in ('money_journal', 'money_journal_leg', 'money_market_asset',
                                                                 'money_journal_pruned', 'money_journal_pruned_totals')},
                   'optional': ['money_journal_pruned', 'money_journal_pruned_totals'],
-                  'views': {v: MONEY_PROJECTOR_LOGIN for v in ('money_journal_leg_asset', 'gateway_balance_movements_v1')},
-                  'view_readers': {'money_journal_leg_asset': [], 'gateway_balance_movements_v1': [MONEY_READER_GROUP]},
+                  'views': {v: MONEY_PROJECTOR_LOGIN for v in ('money_journal_leg_asset', 'gateway_balance_movements_v2')},
+                  'view_readers': {'money_journal_leg_asset': [], 'gateway_balance_movements_v2': [MONEY_READER_GROUP]},
                   'retention': True, 'retention_tables': ['money_journal', 'money_journal_leg']},
     'r01_gateway': {'tables': {t: HISTORY_PROJECTOR_LOGIN for t in _PROJECTION_TABLES},
                     'views': {v: HISTORY_PROJECTOR_LOGIN for v in _PROJECTION_VIEWS},
@@ -307,6 +307,8 @@ PROCESS_ENV = {
     'CLUSTER_PORT_STRIDE', 'BASE_DIR', 'TRANSPORT_DRIVER_MODE', 'TRANSPORT_IDLE_MODE', 'TRANSPORT_TERM_LENGTH',
     'TRANSPORT_LOG_TERM_LENGTH', 'TRANSPORT_SNAPSHOT_TERM_LENGTH', 'MATCH_ENGINE_BOOK_CAPACITY', 'SNAPSHOT_LOG_BYTES',
     'SNAPSHOT_INTERVAL_MINUTES', 'CLUSTER_NODE', 'CLUSTER_ADDRESSES', 'CLUSTER_PORT_BASE', 'METRICS_PORT',
+    # cluster-kit 0.1.43: the cluster time unit, required on every member and the replica, exactly us
+    'CLUSTER_TIME_UNIT',
     'SETTLEMENT_JOURNAL_ENABLED', 'SETTLEMENT_JOURNAL_DIR', 'SETTLEMENT_JOURNAL_ARCHIVE_BIND', 'CORE_NODE_PORT',
     'CORE_AUTH_KEYS', 'CORE_AUTH_CREDENTIAL',
     # The ME builds its engine config from the replicated EngineConfig record, not from env knobs (RUN:158)
@@ -404,15 +406,12 @@ ENGINE_DRIVER_PROPERTIES = {
     'aeron.untethered.resting.timeout': '100ms'}
 DEV_OVERLAY_KEYS = {'aeron.threading.mode', 'aeron.conductor.idle.strategy', 'aeron.sender.idle.strategy',
                     'aeron.receiver.idle.strategy', 'aeron.shared.idle.strategy', 'aeron.sharednetwork.idle.strategy'}
-# The eleven base manifests (mk_manifests.py). The kind is pinned in the manifest and is the file name's prefix
-# ("<kind>--<tag>.json"), so a guard keyed on it cannot be satisfied by renaming a file.
-BASE_KINDS = {'s16', 's16-ext', 's16-embedded', 's16-n1', 's16-a03', 's16-a03-embedded', 's16-a05', 's16-a05-embedded',
-             's16-red-a03', 's16-red-a04', 's16-ctl-edk-cnctimeout'}
-# The s17 kinds, derived from the cut manifest by ``mk_manifests.py --cut``. The RED and A03 kinds
-# stage negative targets of a test-config build of the cut's cluster-tools commit.
-CUT_KINDS = {'s17', 's17-ext', 's17-embedded', 's17-n1', 's17-xver', 's17-xver-ext', 's17-act', 's17-act-embedded',
-             's17-rollback', 's17-a05', 's17-a05-embedded', 's17-a05-ext', 's17-a05-keep', 's17-a05-keep-ext', 's17-a05-reverse',
-             's17-ctl-edk-cnctimeout', 's17-a03', 's17-a03-embedded', 's17-a03-ext', 's17-red-a03', 's17-red-a04', 's17-red1',
+# The s17 kinds, derived from the cut manifest by ``mk_manifests.py --cut`` (every kind is: there are no base kinds). The
+# kind is pinned in the manifest and is the file name's prefix ("<kind>--<tag>.json"), so a guard keyed on it cannot be
+# satisfied by renaming a file. The RED and A03 kinds stage negative targets of a test-config build of the cut's
+# cluster-tools commit.
+CUT_KINDS = {'s17', 's17-ext', 's17-embedded', 's17-n1', 's17-act', 's17-act-embedded', 's17-ctl-edk-cnctimeout',
+             's17-a03', 's17-a03-embedded', 's17-a03-ext', 's17-red-a03', 's17-red-a04', 's17-red1',
              's17-red2'}
 # The replica kinds, named by content and derived from the cut like the s17 kinds. Each runs the core jar as the shadow
 # replica in shadow0 and its AE members in SNAPSHOT_MODE=shadow; the env each adds to the common shadow block
@@ -606,11 +605,9 @@ GATEWAY_KINDS = {
                                 'slots': {'gw0': 'gateway_stub', 'gw1': 'gateway_stub', 'st0': None, 'st1': None}},
 }
 # The control kinds of the five drills: ``control`` names the scenario whose line must fail, ``control_text`` overrides
-# the scenario's text (gateway_drills.CONTROL_TEXT), ``drill`` sets drill sizes (gateway_drills.SETTINGS names) and
-# ``behavior`` the core behaviour version (default GATEWAY_CORE_BEHAVIOR).
+# the scenario's text (gateway_drills.CONTROL_TEXT) and ``drill`` sets drill sizes (gateway_drills.SETTINGS names). The
+# core runs behaviour 4 only (its genesis CoreConfig), so no kind sets a core behaviour.
 #   gw-freshkey(-ext)          gateway-kill-restart: gw0 mints a fresh request id per attempt (GW_NC_FRESH_KEY)
-#   gw-b3                      gateway-kill-restart: the core left at behaviour 3, where the gate is checked before the
-#                              requestId lookup, so a stored acceptance sent again under a closed gate is refused
 #   gw-slow-ceiling16m         stream-slow-consumer: the egress ceiling left at the core's 16 MiB; the drill's own line
 #                              closed_at_ceiling (added on every kind that lowers the ceiling) fails on its text: the
 #                              session closes through a failed offer (discard_closed), not at the ceiling
@@ -620,12 +617,9 @@ GATEWAY_KINDS = {
 #   gw-tick-nofwd              tick-live-path: the forwarders stopped before the pass leg
 #   gw-noreoffer               gateway-kill-restart: a re-offered unkeyed cancel answered by its reject
 #   gw-noassetcheck            fill-visibility-core: a deposit of an unknown assetId sent to the core, which drops it
-GATEWAY_CORE_BEHAVIOR = 4
 GATEWAY_KINDS.update({
     'gw-freshkey': dict(GATEWAY_KINDS['gw-freshkey'], control='gateway-kill-restart'),
     'gw-freshkey-ext': dict(GATEWAY_KINDS['gw-freshkey-ext'], control='gateway-kill-restart'),
-    'gw-b3': {'driver': 'embedded', 'slots': dict(_ALL), 'core_jvm': {}, 'behavior': 3, 'control': 'gateway-kill-restart',
-              'control_text': 'stored acceptance answered ADMISSION_CLOSED'},
     'gw-slow-ceiling16m': {'driver': 'embedded', 'slots': dict(_ALL), 'core_jvm': {}, 'control': 'stream-slow-consumer',
                            'control_text': 'slow session not closed at the egress ceiling'},
     'gw-timeout-shortfreeze': {'driver': 'embedded', 'slots': dict(_ALL), 'core_jvm': {}, 'control': 'gateway-session-timeout',
@@ -770,39 +764,27 @@ def nc_define(kind):
     return (GATEWAY_KINDS.get(kind) or {}).get('nc_define', GATEWAY_NC_DEFAULT_DEFINE)
 SHIM_MODES = {'stored', 'fresh-key'}
 CUT_KINDS = CUT_KINDS | set(REPLICA_KINDS) | FULL_KINDS | set(GATEWAY_KINDS)
-KINDS = BASE_KINDS | CUT_KINDS
+KINDS = set(CUT_KINDS)
 
 
 def cut_derived(kind):
     """True for a kind ``mk_manifests.build_from_cut`` derives (the s17 kinds and the replica and full kinds)."""
     return kind in CUT_KINDS
-EDK_CNCTIMEOUT_KIND = 's16-ctl-edk-cnctimeout'
-EDK_CNCTIMEOUT_KINDS = {EDK_CNCTIMEOUT_KIND, 's17-ctl-edk-cnctimeout'}
+EDK_CNCTIMEOUT_KIND = 's17-ctl-edk-cnctimeout'
+EDK_CNCTIMEOUT_KINDS = {EDK_CNCTIMEOUT_KIND}
 ENGINE_DRIVER_SKIP_MEMBERS = ('ae0', 'me0')          # cnc_timeout_loud: one AE member and one ME member
 NC_TARGET = re.compile(r'ct_(forwarder|bridge)_nc_[a-z0-9_]+')
 CMAKE_TARGET = re.compile(r'[A-Za-z0-9_.-]{1,64}')
 A03_NC_TARGET = 'ct_forwarder_nc_norelease'           # A03 phase 1 only
-# Build A (ct 2be3a19, pinned in the old-artifact pins) predates the
-# /health "build" field: its /health format strings have no "build" key (the cut's ct-forwarder/ct-bridge end in
-# ``"build":"%s"``). Its identity is its pinned sha256 alone. Keyed by those exact bytes, so no other binary may omit the field.
-HEALTH_BUILD_ABSENT = {
-    '75baf2994c0b898fc4fadd6cbe889b3cc189acc3ed9d0be9b0d03fa15ff513c4': 'ct-2be3a19/ct-forwarder',
-    'c6e68edc2d7bc0cde3b95c449e476cf945e1869b2a6dd85392d951fcd6eca88a': 'ct-2be3a19/ct-bridge',
-}
-
-
 def health_build_expected(entry):
-    """What ``/health.build`` of a slot binary answers: None for a pinned build without the field (HEALTH_BUILD_ABSENT, by
-    sha256), else the artifact's ``source_sha`` (absent: None, which then never equals a reported build)."""
-    entry = entry or {}
-    if entry.get('sha256') in HEALTH_BUILD_ABSENT:
-        return None
-    return entry.get('source_sha')
+    """What ``/health.build`` of a slot binary answers: the artifact's ``source_sha`` (absent: None, which then never equals a
+    reported build)."""
+    return (entry or {}).get('source_sha')
 
 
-# A dated exception to "negative builds never share a manifest with build B": the A03 kinds of the base set and
-# of the cut (mk_manifests KINDS / CUT_KINDS, slot plan A03). The runner keyed it on 's16-a03'.
-A03_KINDS = {'s16-a03', 's16-a03-embedded', 's17-a03', 's17-a03-embedded', 's17-a03-ext'}
+# A dated exception to "negative builds never share a manifest with build B": the A03 kinds of the cut (mk_manifests
+# CUT_KINDS, slot plan A03).
+A03_KINDS = {'s17-a03', 's17-a03-embedded', 's17-a03-ext'}
 
 
 def a03_phase1_declared(manifest):
@@ -954,12 +936,7 @@ def validate_build_b(manifest, path):
         if manifest['artifacts'].get(name) is not None and NC_TARGET.fullmatch(_target(manifest, name)):
             raise Violation(f'build A {name} must be a real build, got {_target(manifest, name)}')
     rest = kind.split('-', 1)[1] if '-' in kind else ''
-    if rest.startswith('a05'):
-        for name in staged:
-            if NC_TARGET.fullmatch(_target(manifest, name)):
-                raise Violation(f'an A05 manifest stages the negative build {_target(manifest, name)} as {name}: build B is a '
-                                'real ct build')
-    elif rest.startswith('red'):         # red-a03/red-a04, red1/red2
+    if rest.startswith('red'):         # red-a03/red-a04, red1/red2
         for name in staged:
             if not NC_TARGET.fullmatch(_target(manifest, name)):
                 raise Violation(f'a RED manifest stages the real build {_target(manifest, name)} as {name}')
@@ -972,18 +949,13 @@ def validate_build_b(manifest, path):
 
 
 def check_build_b(manifest, scenario_name):
-    """5.2 at the scenario: core-drill-a05-* refuses an nc_ target as build B, core-red-* refuses a real build as ``*_b``."""
+    """5.2 at the scenario: core-red-* refuses a real build as ``*_b``."""
     for name in ('forwarder_b', 'bridge_b'):
         entry = manifest['artifacts'].get(name)
         if entry is None:
             continue
         target = entry.get('target')
-        if scenario_name.startswith('core-drill-a05-'):
-            if target is None:
-                raise Violation(f'{name} needs a pinned CMake target for an A05 drill')
-            if NC_TARGET.fullmatch(target):
-                raise Violation(f'an A05 drill refuses the negative build {target} as {name}')
-        elif scenario_name.startswith('core-red-') and target is not None and not NC_TARGET.fullmatch(target):
+        if scenario_name.startswith('core-red-') and target is not None and not NC_TARGET.fullmatch(target):
             raise Violation(f'a RED runs a negative build; refused the real build {target} as {name}')
 
 

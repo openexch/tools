@@ -75,6 +75,10 @@ func TestDecodeTrades(t *testing.T) {
 		f.Trades[1].Price != 15003 || f.Trades[1].Quantity != 0.075 || f.Trades[1].Side != "SELL" || f.Trades[0].TradeCount != 1 {
 		t.Fatalf("trades: %+v", f.Trades)
 	}
+	// the gateway's goldens carry epoch microseconds (the ME journal's clusterTimeUs), read as the integer they are
+	if f.Trades[0].Timestamp < 1_000_000_000_000_000 {
+		t.Fatalf("trade timestamp %d is not epoch microseconds", f.Trades[0].Timestamp)
+	}
 	e, err := Decode(golden(t, "error_history_unavailable"))
 	if err != nil || e.Code != "HISTORY_UNAVAILABLE" || len(e.Parts) != 3 {
 		t.Fatalf("error frame: %+v %v", e, err)

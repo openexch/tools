@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Release cut checker: every artifact of a cut is bound to a single source SHA. A harness tool, not the release gate itself.
 
-usage: release_cut.py check <manifest> [--cut <cut manifest>] [--class product|rig|rig-xver|nightly] [--old-pins <file>]
+usage: release_cut.py check <manifest> [--cut <cut manifest>] [--class product|rig|nightly]
        release_cut.py check <arm64 sibling manifest> --cut <cut manifest>                               (rule K11)
        release_cut.py record-builds <out.json> <name>=<repo>:<source_sha>:<path>[,<path>...] ...
        release_cut.py audit <state root | listing.json> --manifest <m> [--cut <cut>] [--swap SLOT=A,B]
@@ -21,12 +21,13 @@ refuses, 0 when none does. The rules:
   K4  a source_sha that is not its repo's single entry, or that is not DERIVED as its derivation says (rebuild-equal: two builds
       of that source in the build record are byte-equal and equal the artifact; binary-build-info: the build record holds the
       artifact and the binary carries the source sha (or, for the Aeron driver files, the substrate Aeron version); attested is
-      refused in a product kind); the upgrade_from / old_artifacts exemption only in rig kinds and only when pinned in
-      the old-artifact pins (``--old-pins``, default ``$CUT_OLD_PINS``)
+      refused in a product kind). Every staged byte is the cut's: there is no exemption for an older build (the
+      cross-version and upgrade kinds are retired with the clean genesis; they come back as a designed upgrade suite)
   K5  a retired artifact (core-bridge or assets-bridge, oms-app, match-gateway) in a core-topology manifest, as a product
       artifact, a staged file or a process; the cut's ``tools`` block is the one place the core-bridge jar may appear, as
       the CoreDump command-line tool (``money-check --store core``), which no fixture slot or nightly entry ever runs
-  K6  a genesis block with ME behaviour != 2, maxWireVersion != 12, a core sequence other than 1 -> 2 -> 3, two genesisId values,
+  K6  a genesis block that does not state the genesis record (GENESIS_RECORD: ME configVersion 1, behaviour 2, maxWireVersion 13;
+      core configVersions [1], behaviour 4, maxWireVersion 11) explicitly, with these values and types, two genesisId values,
       or a constant genesisId in a product kind
   K7  a driver profile value other than external or embedded, or a prod profile with an embedded process
   K8  a substrate block whose Aeron versions differ
@@ -42,7 +43,6 @@ refuses, 0 when none does. The rules:
 ``rules`` is the test seam: a RED manifest is refused with the rule's text, and passes with that rule switched off.
 
 Environment (no machine defaults; a path that is needed and unset stops with a message naming its variable):
-  CUT_OLD_PINS    the old-artifact pins file (``old-artifacts.sha256``) when ``--old-pins`` is not given
   CUT_TOOLS_REPO  the tools git work tree the probe sources are read from (default: the checkout this file lives in)
   CUT_CT_REPO     the cluster-tools git work tree the T1 driver sources are read from
   CUT_CORE_REPO, CUT_MATCH_REPO, CUT_GATEWAY_REPO
@@ -84,15 +84,10 @@ LAYOUTS = {
 }
 SCHEMAS = tuple(LAYOUTS)
 RULES = tuple(f'K{n}' for n in range(1, 13))
-CLASSES = ('product', 'rig', 'rig-xver', 'nightly')
-RIG_CLASSES = ('rig', 'rig-xver', 'nightly')
+CLASSES = ('product', 'rig', 'nightly')
+RIG_CLASSES = ('rig', 'nightly')
 OTHER_REPOS = ('match', 'cluster-kit', 'cluster-tools', 'tools')
 SCHEMA_NAMES = ('money', 'order', 'me_journal')
-
-
-def old_pins_path():
-    """The old-artifact pins file (``CUT_OLD_PINS``): the pre-cut builds a rig kind may stage, one pin per line."""
-    return env_path('CUT_OLD_PINS', 'the old-artifact pins file (old-artifacts.sha256)')
 
 
 MONEY_SCHEMA_MEMBER = 'sbe/money-schema.xml'
@@ -137,7 +132,7 @@ SUBSTRATE_AERON = {'ae', 'me', 'projector', 'cpp', 'host_aeronmd'}
 
 TOP_KEYS = {'schema', 'class', 'cut_id', 'created', 'harness_commit', 'repos', 'schemas', 'substrate', 'artifacts', 'harness',
             'genesis', 'driver_profiles', 'retired', 'excluded', 'build_record'}
-TOP_OPTIONAL = {'upgrade_from', 'old_artifacts', 'note', 'tools'}
+TOP_OPTIONAL = {'note', 'tools'}
 # Tool-only artifacts of a cut: command-line programs an operator runs against the cut's core, never a service. ``main`` is the
 # class the tool runs; ``file`` the jar name. A tools entry is checked as a product artifact is (K1, K2, K4) and is never
 # staged: the fixture index (``_cut_index``) does not know it, so a slot or a process naming it is still refused (K5, K9).
@@ -145,7 +140,6 @@ TOOL_KEYS = {'path', 'sha256', 'source_sha', 'derivation', 'tree_dirty', 'kind',
 TOOLS = {'core-dump': {'file': 'core-bridge.jar', 'lang': 'java', 'main': 'com.openexchange.core.bridge.CoreDump',
                        'schemas': {'money': 'sbe/money-schema.xml'}}}
 ARTIFACT_KEYS = {'path', 'sha256', 'source_sha', 'derivation', 'tree_dirty', 'kind'}
-OLD_KEYS = {'path', 'sha256', 'source_sha', 'derivation', 'tree_dirty', 'kind', 'role'}
 HARNESS_KEYS = {'path', 'sha256', 'kind', 'driver_mode', 'source_path', 'source_sha256'}
 SUBSTRATE_KEYS = {'aeron', 'kit_pin', 'kit_jar', 'sbe', 'aeron_patches'}
 # One Aeron patch file of the cluster-tools lock (``aeron_patches``): ``lock_path`` the path the lock names (relative to
@@ -155,7 +149,12 @@ CT_LOCK = 'dependencies.lock'
 KIT_JAR_KEYS = {'path', 'sha256', 'source_sha', 'derivation', 'tree_dirty'}
 GENESIS_KEYS = {'me', 'core', 'order'}
 ME_GENESIS_KEYS = {'configVersion', 'behaviorVersion', 'commandLedgerCapacity', 'maxWireVersion', 'genesisId'}
-CORE_GENESIS_KEYS = {'configVersions', 'genesisId'}
+CORE_GENESIS_KEYS = {'configVersions', 'behaviorVersion', 'maxWireVersion', 'genesisId'}
+# The genesis record each cluster takes, every value explicit in the cut's genesis block (K6; a missing key is K9 too): the
+# ME records EngineConfig 1 at behaviour 2 and wire ceiling 13 (order schema 13); the core ADOPTs one CoreConfig,
+# configVersion 1 at behaviour 4 and wire ceiling 11 (money schema 11). A value of another type (true for 1) is refused.
+GENESIS_RECORD = {'me': {'configVersion': 1, 'behaviorVersion': 2, 'maxWireVersion': 13},
+                  'core': {'configVersions': [1], 'behaviorVersion': 4, 'maxWireVersion': 11}}
 PER_GENESIS = 'per-genesis'
 PROFILE_NAMES = {'prod', 'dev'}
 BUILD_RECORD_KEYS = {'path', 'sha256'}
@@ -238,21 +237,6 @@ def sha256_file(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def load_old_pins(path):
-    """The old-artifact pins: ``<sha256>  <name>  source_sha=<40 hex>  recipe=<path>  recipe_sha256=<64 hex>`` per line."""
-    pins = {}
-    path = Path(path)
-    if not path.is_file():
-        return pins
-    for line in path.read_text().splitlines():
-        if not line.strip() or line.startswith('#'):
-            continue
-        parts = line.split()
-        fields = dict(p.split('=', 1) for p in parts[2:] if '=' in p)
-        pins[parts[0]] = {'name': parts[1], **fields}
-    return pins
-
-
 def _unknown(f, what, entry, allowed, required=None):
     if not isinstance(entry, dict):
         f.add('K9', f'{what}: must be an object')
@@ -264,6 +248,15 @@ def _unknown(f, what, entry, allowed, required=None):
     if missing:
         f.add('K9', f'{what}: missing key(s) ' + ', '.join(missing))
     return True
+
+
+def _same_value(got, want):
+    """Equal value and type, element by element: ``True`` is not 1, ``1.0`` is not 1, ``(1,)`` is not ``[1]``."""
+    if type(got) is not type(want):
+        return False
+    if isinstance(want, list):
+        return len(got) == len(want) and all(_same_value(g, w) for g, w in zip(got, want))
+    return got == want
 
 
 def _shas(f, what, entry):
@@ -542,34 +535,6 @@ def _aeron_patches(f, substrate, repos, lay):
         f.add('K4', f'substrate.aeron_patches: {sorted(have)} is not the cluster-tools lock\'s {sorted(want)} at {ct}')
 
 
-def _old_entries(f, m, cls, old_pins):
-    for block in ('upgrade_from', 'old_artifacts'):
-        entries = m.get(block)
-        if entries is None:
-            continue
-        if not isinstance(entries, dict):
-            f.add('K9', f'{block}: must be an object')
-            continue
-        if cls == 'product' and entries:
-            f.add('K4', f'{block}: the K4 exemption is refused in a product kind')
-        if block == 'old_artifacts' and cls not in ('rig-xver',) and entries:
-            f.add('K4', 'old_artifacts: only the xver rig kinds may declare old artifacts')
-        for name, entry in entries.items():
-            what = f'{block}.{name}'
-            if not _unknown(f, what, entry, OLD_KEYS, {'path', 'sha256', 'source_sha'}):
-                continue
-            _shas(f, what, entry)
-            _rehash(f, what, entry)
-            if block != 'old_artifacts' and (name in RETIRED or RETIRED_FILE.search(str(entry.get('path', ''))) or
-                                             entry.get('role') in RETIRED):
-                f.add('K5', f'{what}: retired artifact in a core-topology manifest')
-            pin = old_pins.get(entry.get('sha256'))
-            if pin is None or pin.get('source_sha') != entry.get('source_sha'):
-                f.add('K4', f'{what}: not pinned in the old-artifact pins with source {entry.get("source_sha")}')
-            if cls == 'product' and TEST_BUILD.search(name):
-                f.add('K3', f'{what}: test or negative build in a product kind')
-
-
 def _tools(f, tools, schemas, repos, record, aeron_version, cls, lay):
     """The ``tools`` block: tool-only artifacts (``TOOLS``), each the file its key names, built from the cut's core commit."""
     if tools is None:
@@ -612,7 +577,7 @@ def tool_path(cut, name):
     return path, entry
 
 
-def check_cut(m, rules=RULES, cls=None, old_pins=None):
+def check_cut(m, rules=RULES, cls=None):
     """The checks over a cut manifest (``rc2-cut/2``, or an older ``rc2-cut/1``). Returns the Findings (empty = accepted)."""
     f = Findings(rules)
     if not isinstance(m, dict):
@@ -626,7 +591,6 @@ def check_cut(m, rules=RULES, cls=None, old_pins=None):
     if cls not in CLASSES:
         f.add('K9', 'class must be one of ' + ', '.join(CLASSES) + f', got {cls!r}')
         cls = 'product'
-    old_pins = load_old_pins(old_pins_path()) if old_pins is None else old_pins
     _unknown(f, 'manifest', m, TOP_KEYS | TOP_OPTIONAL, TOP_KEYS)
     if 'harness_commit' in m and not (isinstance(m['harness_commit'], str) and HEX40.fullmatch(m['harness_commit'])):
         f.add('K9', f'harness_commit: not a 40-hex commit ({m.get("harness_commit")!r})')
@@ -730,14 +694,13 @@ def check_cut(m, rules=RULES, cls=None, old_pins=None):
     core = genesis.get('core') if isinstance(genesis.get('core'), dict) else {}
     _unknown(f, 'genesis.me', me, ME_GENESIS_KEYS)
     _unknown(f, 'genesis.core', core, CORE_GENESIS_KEYS)
-    if me.get('behaviorVersion') != 2:
-        f.add('K6', f'genesis.me.behaviorVersion must be 2, got {me.get("behaviorVersion")!r}')
-    if me.get('maxWireVersion') != 12:
-        f.add('K6', f'genesis.me.maxWireVersion must be 12, got {me.get("maxWireVersion")!r}')
-    if me.get('configVersion') != 1:
-        f.add('K6', f'genesis.me.configVersion must be 1, got {me.get("configVersion")!r}')
-    if core.get('configVersions') != [1, 2, 3]:
-        f.add('K6', f'genesis.core.configVersions must be 1 -> 2 -> 3, got {core.get("configVersions")!r}')
+    for scope, block in (('me', me), ('core', core)):
+        for key, want in GENESIS_RECORD[scope].items():
+            got = block.get(key)
+            if key not in block:
+                f.add('K6', f'genesis.{scope}.{key} is missing: it must be {want!r}')
+            elif not _same_value(got, want):
+                f.add('K6', f'genesis.{scope}.{key} must be {want!r}, got {got!r}')
     ids = {me.get('genesisId'), core.get('genesisId')}
     if len(ids) != 1:
         f.add('K6', 'genesis: two different genesisId values ' + ', '.join(map(repr, sorted(ids, key=repr))))
@@ -761,7 +724,6 @@ def check_cut(m, rules=RULES, cls=None, old_pins=None):
     retired = m.get('retired')
     if not isinstance(retired, list) or not lay['retired'] <= set(retired):
         f.add('K9', 'retired: must list ' + ', '.join(sorted(lay['retired'])))
-    _old_entries(f, m, cls, old_pins)
     for member, block in (m.get('members') or {}).items() if isinstance(m.get('members'), dict) else ():
         entry = block.get('artifact') if isinstance(block, dict) else None
         base = products.get({'me': 'match-cluster.jar', 'ae': lay['cluster']}.get(str(member)[:2], ''))
@@ -782,20 +744,16 @@ def _cut_index(cut):
         index[entry['sha256']] = ('artifacts', name, entry.get('source_sha'))
     for name, entry in (cut.get('harness') or {}).items():
         index.setdefault(entry['sha256'], ('harness', name, None))
-    for block in ('upgrade_from', 'old_artifacts'):
-        for name, entry in (cut.get(block) or {}).items():
-            index.setdefault(entry['sha256'], (block, name, entry.get('source_sha')))
     return index
 
 
-def check_fixture(m, cut, cls, rules=RULES, old_pins=None):
+def check_fixture(m, cut, cls, rules=RULES):
     """A fixture manifest derived from the cut stages only the cut's bytes. Every staged file is found in the cut by sha256:
-    a product artifact (its role and source must agree), a harness program, or, in a rig kind only, a pinned upgrade_from /
-    old_artifacts entry; a ``*_b`` or negative target is refused in a product kind."""
+    a product artifact (its role and source must agree) or a harness program; a ``*_b`` or negative target is refused in a
+    product kind."""
     import core_contracts
     f = Findings(rules)
-    old_pins = load_old_pins(old_pins_path()) if old_pins is None else old_pins
-    cut_findings = check_cut(cut, rules, cls=cut.get('class'), old_pins=old_pins)
+    cut_findings = check_cut(cut, rules, cls=cut.get('class'))
     for rule, text in cut_findings.items:
         f.add(rule, 'cut: ' + text)
     index = _cut_index(cut)
@@ -813,27 +771,9 @@ def check_fixture(m, cut, cls, rules=RULES, old_pins=None):
             f.add('K5', f'{what}: tools.{tools[entry["sha256"]]} is a tool-only artifact; staging it is the retired Java bridge')
             return
         if hit is None:
-            pin = old_pins.get(entry['sha256'])
-            if pin is None:
-                f.add('K4', f'{what}: sha256 {entry["sha256"]} is not an artifact of cut {cut.get("cut_id")} and not pinned in '
-                            'the old-artifact pins')
-            elif cls == 'product':
-                f.add('K4', f'{what}: an old artifact ({pin["name"]}, the K4 exemption) is refused in a product kind')
-            elif 'source_sha' in entry and entry['source_sha'] != pin.get('source_sha'):
-                f.add('K4', f'{what}: source_sha {entry["source_sha"]} is not the pinned {pin.get("source_sha")}')
-            elif RETIRED_FILE.search(pin.get('name', '')):
-                f.add('K5', f'{what}: retired artifact {pin["name"]} in a core-topology manifest')
+            f.add('K4', f'{what}: sha256 {entry["sha256"]} is not an artifact of cut {cut.get("cut_id")}')
             return
         block, cut_name, source = hit
-        if block in ('upgrade_from', 'old_artifacts'):
-            if cls == 'product':
-                f.add('K4', f'{what}: {block}.{cut_name} (the K4 exemption) is refused in a product kind')
-            if block == 'old_artifacts' and cls != 'rig-xver':
-                f.add('K4', f'{what}: old_artifacts only in the xver rig kinds')
-            pin = old_pins.get(entry['sha256'])
-            if pin is None:
-                f.add('K4', f'{what}: {block}.{cut_name} not pinned in the old-artifact pins')
-            return
         if name is not None and block == 'artifacts' and cut_name != name:
             f.add('K4', f'{what}: carries the bytes of {cut_name}, not of {name}')
         if 'source_sha' in entry and source is not None and entry['source_sha'] != source:
@@ -901,7 +841,7 @@ def check_fixture(m, cut, cls, rules=RULES, old_pins=None):
     if m.get('harness_dirty') is not False:
         drift.append(f'built from a dirty harness (harness_dirty {m.get("harness_dirty")!r}; needs false)')
     waiver = m.get('harness_drift')
-    if drift and isinstance(waiver, dict) and waiver.get('reason') and cls in ('rig', 'rig-xver'):
+    if drift and isinstance(waiver, dict) and waiver.get('reason') and cls == 'rig':
         f.waived.extend(drift)
     else:
         for text in drift:
@@ -932,7 +872,7 @@ def drifted_probe(m, cut, cls, key, source=CORE_PROBE_SOURCE):
     was compiled from this harness tree's CoreProbe.java (its recorded source equals that file byte for byte and the jar
     is the bytes it names); else None. A probe of a drifted harness is part of that drift: a product or nightly manifest
     never carries the waiver, and a probe that matches neither the cut nor this tree stays refused."""
-    if key != 'core_probe' or cls not in ('rig', 'rig-xver'):
+    if key != 'core_probe' or cls != 'rig':
         return None
     waiver, entry = m.get('harness_drift'), m.get(key)
     if not (isinstance(waiver, dict) and waiver.get('reason')) or not isinstance(entry, dict):
@@ -1026,7 +966,7 @@ def _gateway_test_artifact(f, what, key, entry, m, cut, cls):
         if not same:
             text = f'{what}: the {"shim" if key == "gateway_stub" else "stand-in"} is not {rel} at harness_commit {m.get("harness_commit")}'
             waiver = m.get('harness_drift')
-            if isinstance(waiver, dict) and waiver.get('reason') and cls in ('rig', 'rig-xver'):
+            if isinstance(waiver, dict) and waiver.get('reason') and cls == 'rig':
                 f.waived.append(text)
             else:
                 f.add('K4', text)
@@ -1052,7 +992,7 @@ AERON_DRIVER_FILES = ('aeronmd', 'libaeron_driver.so', 'libaeron.so')
 GO_TOOLS = {'market-sim': 'market-sim', 'obs-sampler': 'obs-sampler'}
 # arm64 binaries a publish job ships that a cut of an older layout does not list: accepted with their repo's rule, not
 # required (rc2-cut/5 lists oe-marketdata and ct-genesis, which makes them required through the cut's own artifacts)
-SIBLING_PUBLISHED = {'oe-marketdata': 'gateway', 'ct-genesis': 'cluster-tools', 'switch-behavior': 'cluster-tools'}
+SIBLING_PUBLISHED = {'oe-marketdata': 'gateway', 'ct-genesis': 'cluster-tools'}
 SIBLING_DERIVE = 'arm64 set does not derive from the cut: {}'
 SIBLING_GO_REPRO = 'go build is not reproducible: {}'
 
@@ -1150,18 +1090,18 @@ def check_sibling(m, cut, rules=RULES, cut_sha256=None):
     return f
 
 
-def check(manifest, cut=None, cls=None, rules=RULES, old_pins=None, cut_sha256=None):
+def check(manifest, cut=None, cls=None, rules=RULES, cut_sha256=None):
     if isinstance(manifest, dict) and manifest.get('schema') == SIBLING_SCHEMA:
         return check_sibling(manifest, cut, rules, cut_sha256)
     if isinstance(manifest, dict) and manifest.get('schema') in SCHEMAS:
-        f = check_cut(manifest, rules, cls, old_pins)
+        f = check_cut(manifest, rules, cls)
         _schema_ids_k12(f, manifest)              # cut time only: a fixture check re-reads the cut, not the repos
         return f
     if cut is None:
         f = Findings(rules)
         f.add('K9', 'a fixture manifest is checked against its cut: --cut <rc2-cut-manifest.json>')
         return f
-    return check_fixture(manifest, cut, cls or 'rig', rules, old_pins)
+    return check_fixture(manifest, cut, cls or 'rig', rules)
 
 
 def record_builds(out, specs):
@@ -1293,7 +1233,7 @@ def core_config_frames(member_dir, schema):
 
 def genesis_reader(state_root, schema, members=AE_MEMBERS):
     """The core's recorded genesisId per AE member (the genesisId of the first CoreConfig 1 in its log), compared
-    across members. A later CoreConfig with another id (a refused re-genesis, X-A2 (b)) is listed, never taken."""
+    across members. A later CoreConfig with another id (a refused re-genesis) is listed, never taken."""
     if not hasattr(schema, 'messages'):
         schema = load_money_schema(schema)
     out = {'source': 'AE log recordings: CoreConfig (template 70) frames, release_cut.genesis_reader', 'members': {}}
@@ -1363,10 +1303,9 @@ def audit_expected(m, registry=None):
         files = [{'path': f'/artifacts/{name}/bin', 'sha256': entry['sha256'], 'what': f'{name} binary'}]
         if entry.get('driver') == 'external':
             files += aeronmd(entry.get('libs'), f'/artifacts/{name}')
-        # What /health.build answers (none for the pinned build A, which predates the field)
+        # What /health.build answers: the artifact's source sha
         import core_contracts
         out[slot] = {'files': files, 'build': core_contracts.health_build_expected(entry), 'artifact': name,
-                     'build_absent': core_contracts.HEALTH_BUILD_ABSENT.get(entry['sha256']),
                      'aeron_version_of': files[-1]['path'] if len(files) > 1 else None}
     shadow = art.get('shadow') if (m.get('slot_artifacts') or {}).get('shadow0') == 'shadow' else None
     if shadow:          # the replica: the core jar staged as the shadow artifact, on the engines' aeronmd when external
@@ -1382,7 +1321,7 @@ def audit_expected(m, registry=None):
 
 def audit_check(listing, m, registry=None, swap=None, aeron_version=None, started_only=False, not_started=()):
     """Compare a process listing (live, from ``audit_collect``, or recorded: a host list, the unit-test REDs) with the
-    manifest. ``swap``: {slot: (artifact a, artifact b)}, the declared upgrade_from pair accepted during that slot's swap window
+    manifest. ``swap``: {slot: (artifact a, artifact b)}, the declared replacement pair accepted during that slot's swap window
     only. A member that is not Running is named; it is a finding unless it is a registered fault target."""
     registry = registry or {}
     expected = audit_expected(m, registry)
@@ -1418,19 +1357,16 @@ def audit_check(listing, m, registry=None, swap=None, aeron_version=None, starte
             elif got not in allowed:
                 findings.append(f'{role}: {f["path"]} sha256 {got[:12]} is not the manifest\'s {f["sha256"][:12]} ({f["what"]})')
         if role in SLOT_ROLES:
-            # /health.build is what the expected binary answers (its source sha, or none for a pinned
-            # build without the field); during a declared swap window either side of the pair may answer
+            # /health.build is what the expected binary answers (its source sha); during a declared swap window either
+            # side of the pair may answer
             import core_contracts
             wanted = {want.get('build')}
             if pair:
                 wanted |= {core_contracts.health_build_expected(m['artifacts'][a]) for a in pair if m['artifacts'].get(a)}
             got_build = proc.get('build')
             if got_build not in wanted:
-                if want.get('build') is None and want.get('build_absent'):
-                    findings.append(f'{role}: /health.build {str(got_build)[:12]} but {want["build_absent"]} has no build field')
-                else:
-                    findings.append(f'{role}: /health.build {str(got_build)[:12]} is not the source sha '
-                                    f'{str(want.get("build"))[:12]}')
+                findings.append(f'{role}: /health.build {str(got_build)[:12]} is not the source sha '
+                                f'{str(want.get("build"))[:12]}')
         if aeron_version and want.get('aeron_version_of') and proc.get('aeron_version') != aeron_version:
             findings.append(f'{role}: aeronmd version {proc.get("aeron_version")}, the cut substrate is {aeron_version}')
         rows.append({'role': role, 'ready': proc.get('ready'), 'files': proc.get('files'), 'build': proc.get('build'),
@@ -1501,7 +1437,7 @@ def audit_collect(f):
                 port, path = f.ready_target(role) if role != 'probe' else (None, None)
                 if port:
                     out['ready'] = f.http(role, port, path).get('status') == 200
-                if role in SLOT_ROLES:            # Every slot, so build A answering one is seen
+                if role in SLOT_ROLES:            # Every slot, so a binary that answers none is seen
                     body = f.http(role, port, '/health').get('body') or '{}'
                     out['build'] = json.loads(body).get('build')
             except Exception as error:          # recorded, never fatal: the check names the missing value
@@ -1597,15 +1533,15 @@ def projection_rows(f):
 
 ADMIN_RESULTS = {0: 'ACCEPTED', 1: 'DUPLICATE', 2: 'REJECTED', 3: 'ADOPTED', 4: 'STALE'}
 CONFIG_OK = {'ACCEPTED', 'DUPLICATE', 'ADOPTED'}
-# The genesis ladder: every genesis run takes CoreConfig 1, 2 and 3. A version past it is a per-kind behaviour step
-# taken after the genesis (a gateway kind's step to its behaviour version), never a genesis invariant.
-GENESIS_LADDER = (1, 2, 3)
+# The genesis record: every genesis run takes one CoreConfig, configVersion 1 ADOPTed at behaviour 4 (the only behaviour
+# the core runs; cluster-tools ct-genesis and ItCoreDriver send it). A later version is never a genesis invariant.
+GENESIS_LADDER = (1,)
 ME_JOURNAL_SCHEMA = Path(__file__).resolve().parent / 'schemas' / 'me-journal-schema-4.xml'
 SOURCES = {'me_genesis_id': 'ME journal record 5 (JournalProbe dump)',
            'core_genesis_id': 'AE log recordings, CoreConfig frames (release_cut.genesis_reader)',
            'core_bound_epoch': 'money-dump meEpoch (CoreProbe)'}
 STATUS_ORDER = ['OK', 'INCOMPLETE', 'ABORTED', 'REFUSED']
-DOWNGRADE_BOUNDARY = ('after this record no ME behaviour 1, no pre-cut jar, no older core jar and no tag member may run on this state; '
+DOWNGRADE_BOUNDARY = ('after this record no ME behaviour other than 2, no core behaviour other than 4, no pre-cut jar, no older core jar and no tag member may run on this state; '
                       'row 04 refused by measurement, rows 02, 11, 41, 52 unsupported, not measured, '
                       'guarded (test_release_cut GuardedRowRedTest, AuditTest.test_guarded_rows_name_the_foreign_member)')
 
@@ -1635,7 +1571,10 @@ def _jsonl(path, rec):
     return rows
 
 
-def _decode_record5(lines, message, order):
+def _decode_record5(lines, schema):
+    """The first record 5 of a JournalProbe dump, decoded by the pinned ME journal schema: a frame of another schema
+    version is refused (``{'error': ...}``), never read with this version's layout."""
+    import sbe_layout
     for line in lines:
         try:
             row = json.loads(line)
@@ -1647,7 +1586,10 @@ def _decode_record5(lines, message, order):
         import struct
         _, template, schema_id, _ = struct.unpack_from('<HHHH', data, 0)
         if template == 5:
-            values = {f.name: f.decode(data, 8, order) for f in message.fields}
+            try:
+                _, values = schema.decode(data)
+            except sbe_layout.SchemaError as error:
+                return {'error': str(error)}
             return {'journal_seq': values['journalSeq'], 'me_epoch': values['meEpoch'], 'behavior_version': values['behaviorVersion'],
                     'ledger_capacity': values['ledgerCapacity'], 'max_wire_version': values['maxWireVersion'],
                     'decision': values['decision'], 'position': row.get('position'), 'source': row.get('source')}
@@ -1681,8 +1623,8 @@ INVARIANTS = (('me', 'record5', 'behavior_version'), ('me', 'record5', 'max_wire
 
 def check_record_set(records):
     """Activation step 7: a genesisId that repeats across genesis runs is a refused record; the invariant fields
-    (behaviour 2, maxWireVersion 12, journalSeq 1 FRESH, the CoreConfig 1-2-3 acceptance, the gate transition) are equal.
-    A CoreConfig past the genesis ladder is a per-kind behaviour step and stays out of the comparison."""
+    (behaviour 2, maxWireVersion 13, journalSeq 1 FRESH, the genesis CoreConfig 1 acceptance, the gate transition) are equal.
+    A CoreConfig past the genesis record stays out of the comparison."""
     seen, out = {}, []
     records = [r for r in records if r.get('record_kind', 'final') == 'final']
     for i, record in enumerate(records):
@@ -1762,7 +1704,7 @@ def activation_record(run_dir, journal_schema=None, state_root=None, audit=None,
         if result.is_file():
             state_root = json.loads(result.read_text()).get('state_root')
         if state_root is None and manifest_path.is_file():
-            # An X run's result.json carries no state_root (xver owns its fixtures); the manifest names it
+            # A run whose result.json carries no state_root: the manifest names it
             state_root = json.loads(manifest_path.read_text()).get('state_root')
         if state_root is None:
             rec.say('REFUSED', f'run evidence missing: {result} (state_root)')
@@ -1792,7 +1734,6 @@ def activation_record(run_dir, journal_schema=None, state_root=None, audit=None,
             rec.say('REFUSED', f'run evidence missing: {audit_path}')
     # ---- ME record 5 (JournalProbe dumps: the first successful dump of each member)
     schema = sbe_layout.load(journal_schema or ME_JOURNAL_SCHEMA)
-    message = schema.messages[5]
     record5, me_files = {}, []
     me_commands = [c for _, c in _rows_in(commands, _life_window(owner, life, 'me', 'commands', rec))]
     core_window_commands = [c for _, c in _rows_in(commands, _life_window(owner, life, 'core', 'commands', rec))]
@@ -1812,7 +1753,10 @@ def activation_record(run_dir, journal_schema=None, state_root=None, audit=None,
         if not log.is_file():
             rec.say('REFUSED', f'run evidence missing: {log}')
             continue
-        r5 = _decode_record5(log.read_text().splitlines(), message, schema.order)
+        r5 = _decode_record5(log.read_text().splitlines(), schema)
+        if r5 is not None and 'error' in r5:
+            rec.say('REFUSED', f'ME record 5 on {hit.group(1)}: {r5["error"]}')
+            continue
         if r5 is not None:
             record5[hit.group(1)] = r5
             me_files.append(str(log))
@@ -1831,8 +1775,8 @@ def activation_record(run_dir, journal_schema=None, state_root=None, audit=None,
         for member, r in sorted(record5.items()):
             if r['behavior_version'] != 2:
                 rec.say('REFUSED', f'ME record 5 on {member}: behaviorVersion {r["behavior_version"]}, the activation needs 2')
-            if r['max_wire_version'] != 12:
-                rec.say('REFUSED', f'ME record 5 on {member}: maxWireVersion {r["max_wire_version"]}, the activation needs 12')
+            if r['max_wire_version'] != 13:
+                rec.say('REFUSED', f'ME record 5 on {member}: maxWireVersion {r["max_wire_version"]}, the activation needs 13')
             if r['journal_seq'] != 1 or r['decision'] != 'FRESH':
                 rec.say('REFUSED', f'ME record 5 on {member}: journalSeq {r["journal_seq"]} decision {r["decision"]}, want 1 FRESH')
             if want_capacity is not None and r['ledger_capacity'] != want_capacity:
@@ -1952,7 +1896,7 @@ def activation_record(run_dir, journal_schema=None, state_root=None, audit=None,
         if row.get('tap') == 'admission' and (row.get('row') or {}).get('market') == 0:
             g = [row['row']['state'], row['row']['reason'], row['row'].get('log_position')]
             if not gate or gate[-1][:2] != g[:2]:
-                gate.append(g + [row['row'].get('at_ms')])
+                gate.append(g + [row['row'].get('at_us')])
     out['gate'] = [g[:3] for g in gate]
     opened = next((g for g in gate if g[:2] == ['OPEN', 'ADMIN']), None)
     if not gate or gate[0][:2] != ['SUSPENDED', 'GENESIS']:
@@ -1969,7 +1913,7 @@ def activation_record(run_dir, journal_schema=None, state_root=None, audit=None,
     except Exception as error:
         rec.say('INCOMPLETE' if 'missing' in str(error) else 'REFUSED', f'phase order: {error}')
     if opened is not None and phases.get('forwarders_ready_ns') and opened[3] is not None \
-            and phases['forwarders_ready_ns'] < opened[3] * 1_000_000:
+            and phases['forwarders_ready_ns'] < opened[3] * 1_000:
         rec.say('REFUSED', 'forwarders ready before the gate opened (the fixture order starts them last, CF:46-47)')
     # ---- audit and members_up
     if audit is not None:
@@ -2025,7 +1969,6 @@ def main(argv=None):
     c.add_argument('manifest', type=Path)
     c.add_argument('--cut', type=Path)
     c.add_argument('--class', dest='cls', choices=CLASSES)
-    c.add_argument('--old-pins', type=Path)
     r = sub.add_parser('record-builds')
     r.add_argument('out', type=Path)
     r.add_argument('spec', nargs='+')
@@ -2033,7 +1976,7 @@ def main(argv=None):
     a.add_argument('target', type=Path)
     a.add_argument('--manifest', type=Path, required=True)
     a.add_argument('--cut', type=Path)
-    a.add_argument('--swap', action='append', default=[], help='SLOT=ARTIFACT_A,ARTIFACT_B (the declared upgrade_from pair)')
+    a.add_argument('--swap', action='append', default=[], help='SLOT=ARTIFACT_A,ARTIFACT_B (the declared replacement pair)')
     a.add_argument('--out', type=Path)
     p = sub.add_parser('precheck', help='runbook step 1: the dirs the forward order wipes must be empty')
     p.add_argument('roots', type=Path, nargs='+')
@@ -2105,8 +2048,7 @@ def main(argv=None):
     manifest = json.loads(args.manifest.read_text())
     cut = json.loads(args.cut.read_text()) if args.cut else None
     cut_sha256 = sha256_file(args.cut) if args.cut else None
-    pins = load_old_pins(args.old_pins) if args.old_pins else None
-    findings = check(manifest, cut, args.cls, old_pins=pins, cut_sha256=cut_sha256)
+    findings = check(manifest, cut, args.cls, cut_sha256=cut_sha256)
     for rule, text in findings.items:
         print(f'{rule} {text}')
     if findings.items:

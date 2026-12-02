@@ -55,11 +55,10 @@ def engine_jar(name, kit=KIT_PIN, schema_text=SCHEMA_TEXT, marker=b'', aeron='1.
 
 
 class World:
-    """A cut with every product artifact, its build record (two builds of each jar), the harness and the pins."""
+    """A cut with every product artifact, its build record (two builds of each jar) and the harness."""
 
     def __init__(self, root, schema=release_cut.SCHEMA):
         self.root = Path(root)
-        self.pins = {}
         self.record = {}
         art = {}
         lay = release_cut.layout(schema)
@@ -134,9 +133,10 @@ class World:
                                       'derivation': 'rebuild-equal', 'tree_dirty': False}, 'sbe': '1.40.1',
                           **({'aeron_patches': patches} if patches else {})},
             'artifacts': art, 'harness': harness,
-            'genesis': {'me': {'configVersion': 1, 'behaviorVersion': 2, 'commandLedgerCapacity': 100000, 'maxWireVersion': 12,
+            'genesis': {'me': {'configVersion': 1, 'behaviorVersion': 2, 'commandLedgerCapacity': 100000, 'maxWireVersion': 13,
                                'genesisId': 'per-genesis'},
-                        'core': {'configVersions': [1, 2, 3], 'genesisId': 'per-genesis'}, 'order': ['me', 'bridges', 'core']},
+                        'core': {'configVersions': [1], 'behaviorVersion': 4, 'maxWireVersion': 11,
+                                 'genesisId': 'per-genesis'}, 'order': ['me', 'bridges', 'core']},
             'driver_profiles': {'prod': {p: 'external' for p in release_cut.PROCESSES},
                                 'dev': {**{p: 'embedded' for p in ('me', 'ae', 'projector')}, 'forwarder': 'external',
                                         'bridge': 'external'}},
@@ -185,13 +185,9 @@ class World:
         return {'path': str(path), 'sha256': h(Path(path).read_bytes()), 'source_sha': source, 'derivation': derivation,
                 'tree_dirty': False, 'kind': 'product'}
 
-    def pin(self, path, source, name):
-        self.pins[h(Path(path).read_bytes())] = {'name': name, 'source_sha': source, 'recipe': 'r', 'recipe_sha256': '0' * 64}
-
     def tag_jar(self, name, kit='0.1.2'):
         repo = release_cut.PRODUCT[name]['repo']
         p = self.put('old/' + name, engine_jar(name, kit=kit, schema_text={**SCHEMA_TEXT, **OLD_SCHEMA_TEXT}, marker=b' tag'))
-        self.pin(p, TAG[repo], name)
         return p, TAG[repo]
 
 
@@ -205,7 +201,7 @@ class CheckerBase(unittest.TestCase):
         self.temp.cleanup()
 
     def check(self, m, rules=release_cut.RULES, cls=None):
-        return release_cut.check(m, cls=cls, rules=rules, old_pins=self.w.pins)
+        return release_cut.check(m, cls=cls, rules=rules)
 
     def refused(self, m, expected, cls=None, exact=True):
         """``expected`` rules refuse ``m``; with exactly those switched off it passes (the RED is the rule's)."""
@@ -226,13 +222,12 @@ class PassingCutTest(CheckerBase):
 
     def test_cli_exit_codes(self):
         good = self.w.put('cut.json', json.dumps(self.w.m).encode())
-        pins = self.w.put('pins.txt', b'')
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            self.assertEqual(release_cut.main(['check', str(good), '--old-pins', str(pins)]), 0)
+            self.assertEqual(release_cut.main(['check', str(good)]), 0)
             bad = copy.deepcopy(self.w.m); bad['genesis']['me']['behaviorVersion'] = 1
             badp = self.w.put('bad.json', json.dumps(bad).encode())
-            self.assertEqual(release_cut.main(['check', str(badp), '--old-pins', str(pins)]), 1)
+            self.assertEqual(release_cut.main(['check', str(badp)]), 1)
         self.assertIn('K6 genesis.me.behaviorVersion must be 2', out.getvalue())
 
 
@@ -274,7 +269,7 @@ class CutLayoutTest(CheckerBase):
         w = World(Path(self.temp.name) / 'four', 'rc2-cut/4')
         patch = mock.patch.object(release_cut, 'git_blob', w.blob); patch.start(); self.addCleanup(patch.stop)
         self.assertNotIn('oe-marketdata', w.m['artifacts'])
-        self.assertEqual(release_cut.check(w.m, old_pins=w.pins).items, [])
+        self.assertEqual(release_cut.check(w.m).items, [])
 
     def test_the_simulator_is_two_byte_equal_builds_carrying_the_tools_commit(self):
         m = copy.deepcopy(self.w.m); m['artifacts']['market-sim']['derivation'] = 'binary-build-info'
@@ -311,16 +306,16 @@ class CutLayoutTest(CheckerBase):
         self.assertEqual(w.m['schema'], OLD_SCHEMA)
         self.assertIn('assets', w.m['repos'])
         self.assertLessEqual({'assets-cluster.jar', 'assets-projector.jar'}, set(w.m['artifacts']))
-        self.assertEqual(release_cut.check(w.m, old_pins=w.pins).items, [])
+        self.assertEqual(release_cut.check(w.m).items, [])
 
     def test_an_old_cut_with_the_new_repo_key_or_jar_names_is_refused(self):
         w = self.old_world()
         m = copy.deepcopy(w.m); m['repos']['core'] = m['repos'].pop('assets')
-        found = release_cut.check(m, old_pins=w.pins)
+        found = release_cut.check(m)
         self.assertIn('K9', found.by_rule())
         self.assertTrue(any('core' in t for r, t in found.items if r == 'K9' and t.startswith('repos')), found.items)
         m = copy.deepcopy(w.m); m['schema'] = release_cut.SCHEMA            # assets-* jars under the new schema
-        found = release_cut.check(m, old_pins=w.pins)
+        found = release_cut.check(m)
         self.assertIn('K9', found.by_rule())
         self.assertTrue(any('artifacts: missing' in t and 'core-cluster.jar' in t for _, t in found.items), found.items)
 
@@ -330,7 +325,7 @@ class CutLayoutTest(CheckerBase):
 
     def test_an_unknown_schema_is_refused(self):
         m = copy.deepcopy(self.w.m); m['schema'] = 'rc2-cut/6'
-        found = release_cut.check_cut(m, old_pins=self.w.pins)
+        found = release_cut.check_cut(m)
         self.assertIn(('K9', "schema must be one of rc2-cut/1, rc2-cut/2, rc2-cut/3, rc2-cut/4, rc2-cut/5, got 'rc2-cut/6'"),
                       found.items)
 
@@ -338,7 +333,7 @@ class CutLayoutTest(CheckerBase):
         for name in ('core-bridge', 'assets-bridge'):
             with self.subTest(name=name):
                 m = copy.deepcopy(self.w.m)
-                p = self.w.put(f'old/{name}.jar', name.encode()); self.w.pin(p, TAG['core'], name + '.jar')
+                p = self.w.put(f'old/{name}.jar', name.encode())
                 m['artifacts'][name] = World.entry(p, TAG['core'], 'attested')
                 self.refused(m, {'K5'})
         m = copy.deepcopy(self.w.m); m['retired'] = [r for r in m['retired'] if r != 'core-bridge']
@@ -425,14 +420,19 @@ class RuleRedTest(CheckerBase):
         m = copy.deepcopy(self.w.m); self.w.record['match-cluster.jar'].pop(); self.w.refresh_record(m)
         self.refused(m, {'K4'})                                   # one build is not rebuild-equal
 
-    def test_k4_exemption_refused_in_a_product_kind(self):
-        m = copy.deepcopy(self.w.m)
+    def test_no_older_build_is_exempt_in_any_class(self):
+        """The upgrade_from / old_artifacts exemption is gone with the clean genesis: an older build named in a cut is an
+        unknown key in a product cut and in a rig alike."""
         p, src = self.w.tag_jar('match-cluster.jar')
-        m['upgrade_from'] = {'match-cluster.jar': {'path': str(p), 'sha256': h(p.read_bytes()), 'source_sha': src}}
-        self.refused(m, {'K4'})
-        self.assertEqual(self.check(m, cls='rig').items, [])
-        m['upgrade_from']['match-cluster.jar']['source_sha'] = 'f' * 40       # pinned under another source: refused in a rig too
-        self.assertEqual(self.check(m, cls='rig').by_rule(), ['K4'])
+        for block in ('upgrade_from', 'old_artifacts'):
+            m = copy.deepcopy(self.w.m)
+            m[block] = {'match-cluster.jar': {'path': str(p), 'sha256': h(p.read_bytes()), 'source_sha': src}}
+            for cls in (None, 'rig'):
+                with self.subTest(block=block, cls=cls):
+                    self.assertIn(('K9', f'manifest: unknown key(s) {block}'), self.check(m, cls=cls).items)
+        with self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()):
+                release_cut.main(['check', str(self.w.put('cut.json', json.dumps(self.w.m).encode())), '--old-pins', 'x'])
 
     def test_k5_retired_artifact(self):
         m = copy.deepcopy(self.w.m)
@@ -442,8 +442,12 @@ class RuleRedTest(CheckerBase):
 
     def test_k6_genesis_block(self):
         for edit in (lambda m: m['genesis']['me'].update(behaviorVersion=1),
-                     lambda m: m['genesis']['me'].update(maxWireVersion=11),
-                     lambda m: m['genesis']['core'].update(configVersions=[1, 3]),
+                     lambda m: m['genesis']['me'].update(maxWireVersion=12),
+                     lambda m: m['genesis']['me'].update(configVersion=True),          # a bool is not the integer 1
+                     lambda m: m['genesis']['core'].update(configVersions=[1, 2, 3]),
+                     lambda m: m['genesis']['core'].update(configVersions=[1.0]),
+                     lambda m: m['genesis']['core'].update(behaviorVersion=3),
+                     lambda m: m['genesis']['core'].update(maxWireVersion=10),
                      lambda m: m['genesis']['core'].update(genesisId=7),
                      lambda m: [m['genesis'][k].update(genesisId=15112027) for k in ('me', 'core')]):
             m = copy.deepcopy(self.w.m); edit(m)
@@ -454,6 +458,22 @@ class RuleRedTest(CheckerBase):
         import core_contracts
         m = copy.deepcopy(self.w.m); [m['genesis'][k].update(genesisId=core_contracts.GENESIS_DERIVATION) for k in ('me', 'core')]
         self.assertEqual(self.check(m).items, [])               # the per-run derivation is accepted in a product kind
+
+    def test_k6_every_genesis_record_value_is_explicit(self):
+        """Strict: the core behaviour, the core and ME wire ceilings and the core's one CoreConfig are stated in the cut,
+        never defaulted. A missing key is refused by name (K9 for the key, K6 for the record value)."""
+        for scope, key, want in (('core', 'behaviorVersion', 4), ('core', 'maxWireVersion', 11), ('core', 'configVersions', [1]),
+                                 ('me', 'maxWireVersion', 13), ('me', 'behaviorVersion', 2), ('me', 'configVersion', 1)):
+            m = copy.deepcopy(self.w.m); del m['genesis'][scope][key]
+            with self.subTest(scope=scope, key=key):
+                found = self.check(m)
+                self.assertIn(('K6', f'genesis.{scope}.{key} is missing: it must be {want!r}'), found.items)
+                self.assertIn(('K9', f'genesis.{scope}: missing key(s) {key}'), found.items)
+        self.assertEqual(release_cut.GENESIS_RECORD, {'me': {'configVersion': 1, 'behaviorVersion': 2, 'maxWireVersion': 13},
+                                                      'core': {'configVersions': [1], 'behaviorVersion': 4,
+                                                               'maxWireVersion': 11}})
+        m = copy.deepcopy(self.w.m); m['genesis']['core']['behaviorVersion'] = 3
+        self.assertIn(('K6', 'genesis.core.behaviorVersion must be 4, got 3'), self.check(m).items)
 
     def test_k7_driver_profiles(self):
         m = copy.deepcopy(self.w.m); m['driver_profiles']['prod']['projector'] = 'embedded'
@@ -505,7 +525,7 @@ class RuleRedTest(CheckerBase):
         w = World(Path(self.temp.name) / 'old', schema=OLD_SCHEMA)
         w.registry['core'] = b'other'
         with mock.patch.object(release_cut, 'git_blob', w.blob):
-            found = release_cut.check(w.m, old_pins=w.pins)
+            found = release_cut.check(w.m)
         self.assertIn(('K12', 'sbe-schema-ids.txt is not byte-identical across the pinned repos: '
                               f'match, cluster-tools, tools sha256 {h(REGISTRY)[:12]}; assets sha256 {h(b"other")[:12]}'),
                       found.items)
@@ -514,9 +534,9 @@ class RuleRedTest(CheckerBase):
         """A cut manifest checked by itself reads the registry copies; a fixture check re-reads the cut, never the repos."""
         with mock.patch.object(release_cut, '_schema_ids_k12') as k12, \
                 mock.patch.object(release_cut, 'check_fixture', return_value=release_cut.Findings(release_cut.RULES)):
-            release_cut.check({'manifest_kind': 's17-x'}, cut=self.w.m, old_pins=self.w.pins)
+            release_cut.check({'manifest_kind': 's17-x'}, cut=self.w.m)
             k12.assert_not_called()
-            release_cut.check(self.w.m, old_pins=self.w.pins)
+            release_cut.check(self.w.m)
             k12.assert_called_once()
 
 class SchemaIdRegistryGitTest(unittest.TestCase):
@@ -585,29 +605,20 @@ class GuardedRowRedTest(CheckerBase):
         p, src = self.w.tag_jar('match-cluster.jar')
         found = self.refused(self.swap('match-cluster.jar', p, src), {'K2', 'K4'}, exact=False)
         self.assertIn('K10', found.by_rule())                 # the tag jar was also built on kit 0.1.2
-        m = copy.deepcopy(self.w.m)
-        m['old_artifacts'] = {'match-cluster.jar': {'path': str(p), 'sha256': h(p.read_bytes()), 'source_sha': src}}
-        self.refused(m, {'K4'})                               # the same jar under old_artifacts in a product kind
 
     def test_row_11_tag_ae_jar_in_a_product_cut(self):
         p, src = self.w.tag_jar(CLUSTER)
         self.refused(self.swap(CLUSTER, p, src), {'K2', 'K4'}, exact=False)
-        m = copy.deepcopy(self.w.m)
-        m['old_artifacts'] = {CLUSTER: {'path': str(p), 'sha256': h(p.read_bytes()), 'source_sha': src}}
-        self.refused(m, {'K4'})
 
     def test_row_22_assets_bridge_in_a_core_manifest(self):
         m = copy.deepcopy(self.w.m)
-        p = self.w.put('old/assets-bridge.jar', b'bridge'); self.w.pin(p, TAG['core'], 'assets-bridge.jar')
+        p = self.w.put('old/assets-bridge.jar', b'bridge')
         m['artifacts']['assets-bridge'] = World.entry(p, TAG['core'], 'attested')
         self.refused(m, {'K5'})
-        m = copy.deepcopy(self.w.m)                            # nor as the upgrade source of a rig manifest
-        m['upgrade_from'] = {'bridge': {'path': str(p), 'sha256': h(p.read_bytes()), 'source_sha': TAG['core']}}
-        self.assertEqual(self.check(m, cls='rig').by_rule(), ['K5'])
 
     def test_row_24_oms_app_in_a_core_manifest(self):
         m = copy.deepcopy(self.w.m)
-        p = self.w.put('old/oms-app.jar', b'oms'); self.w.pin(p, '3' * 40, 'oms-app.jar')
+        p = self.w.put('old/oms-app.jar', b'oms')
         m['artifacts']['oms-app'] = World.entry(p, '3' * 40, 'attested')
         self.refused(m, {'K5'})
 
@@ -659,12 +670,12 @@ class FixtureManifestTest(CheckerBase):
                                                                                     't1_me_driver', 't1_core_driver')}}
 
     def test_derived_rig_manifest_passes(self):
-        self.assertEqual(release_cut.check(self.fixture(), self.w.m, 'rig', old_pins=self.w.pins).items, [])
+        self.assertEqual(release_cut.check(self.fixture(), self.w.m, 'rig').items, [])
 
     def test_a_b_stage_is_refused_in_a_product_kind(self):
-        found = release_cut.check(self.fixture(b=True), self.w.m, 'product', old_pins=self.w.pins)
+        found = release_cut.check(self.fixture(b=True), self.w.m, 'product')
         self.assertEqual(found.by_rule(), ['K3'])
-        self.assertEqual(release_cut.check(self.fixture(b=True), self.w.m, 'rig', old_pins=self.w.pins).items, [])
+        self.assertEqual(release_cut.check(self.fixture(b=True), self.w.m, 'rig').items, [])
 
     def test_a_slot_running_the_cut_core_dump_jar_is_refused(self):
         """The tool-only jar is in the cut, yet a fixture slot that stages it (the Java bridge as a service) is refused."""
@@ -673,14 +684,14 @@ class FixtureManifestTest(CheckerBase):
         m = self.fixture()
         m['artifacts']['bridge'] = dict(m['artifacts']['bridge'], path=tool['path'], sha256=tool['sha256'],
                                         source_sha=tool['source_sha'])
-        found = release_cut.check(m, cut, 'rig', old_pins=self.w.pins)
+        found = release_cut.check(m, cut, 'rig')
         self.assertIn('K5', found.by_rule(), found.items)
 
     def test_bytes_outside_the_cut_are_refused(self):
         m = self.fixture()
         p = self.w.put('foreign.jar', b'foreign')
         m['artifacts']['ae'] = {'path': str(p), 'sha256': h(b'foreign'), 'source_sha': SHAS['core']}
-        self.assertEqual(release_cut.check(m, self.w.m, 'rig', old_pins=self.w.pins).by_rule(), ['K4'])
+        self.assertEqual(release_cut.check(m, self.w.m, 'rig').by_rule(), ['K4'])
 
     def a03(self, kind, target='ct_forwarder_nc_norelease', slots=None):
         """An A03-shaped rig manifest: ``forwarder_b`` a negative target of the cut's ct commit (its stamp inside)."""
@@ -699,15 +710,15 @@ class FixtureManifestTest(CheckerBase):
         RED 5d0339f: the checker accepted the A03 negative staging on any rig kind (s17 included)."""
         for kind in ('s17-a03', 's17-a03-embedded'):
             with self.subTest(kind=kind):
-                self.assertEqual(release_cut.check(self.a03(kind), self.w.m, 'rig', old_pins=self.w.pins).items, [])
+                self.assertEqual(release_cut.check(self.a03(kind), self.w.m, 'rig').items, [])
         red = self.a03('s17-red-a03'); red['artifacts']['forwarder'] = None
-        self.assertEqual(release_cut.check(red, self.w.m, 'rig', old_pins=self.w.pins).items, [])
-        for why, m in {'GREEN kind': self.a03('s17'), 'A05 kind': self.a03('s17-a05'),
+        self.assertEqual(release_cut.check(red, self.w.m, 'rig').items, [])
+        for why, m in {'GREEN kind': self.a03('s17'),
                        'other nc target': self.a03('s17-a03', target='ct_forwarder_nc_noresync'),
                        'one slot only': self.a03('s17-a03', slots={'fwd0': 'forwarder_b', 'fwd1': 'forwarder',
                                                                    'bridge0': 'bridge', 'bridge1': 'bridge', 'shadow0': None})}.items():
             with self.subTest(refused=why):
-                found = release_cut.check(m, self.w.m, 'rig', old_pins=self.w.pins)
+                found = release_cut.check(m, self.w.m, 'rig')
                 self.assertEqual(found.by_rule(), ['K3'], found.items)
                 self.assertIn('the declared A03 phase 1', ' '.join(t for _, t in found.items))
 
@@ -1058,38 +1069,17 @@ class AuditTest(unittest.TestCase):
                         '/artifacts/forwarder_b/aeronmd': h(b'md')}
         self.assertEqual(release_cut.audit_check(listing2, self.m, registry=reg, aeron_version='1.53.1')['status'], 'OK')
 
-    def test_build_a_without_a_health_build_field_is_judged_by_its_bytes(self):
-        """RED 5d0339f: the genesis audit of every A05 kind (slots on build A, ct 2be3a19) was
-        REFUSED, 'fwd0: /health.build None is not the source sha 2be3a1999ca1' x4, so the final records of entries 12, 13, 14,
-        21, 27 read REFUSED in all three passes. Build A predates the field; its identity is its pinned sha256. Only those
-        bytes may answer no build; build A answering one, or any other binary answering none, is still refused."""
-        import core_contracts
+    def test_the_declared_replacement_pair_answers_only_in_its_window(self):
+        """During a declared swap window either side of the pair may answer (its bytes and its /health.build); outside the
+        window the replacement is a foreign binary."""
         a = self.m['artifacts']
-        for name in ('forwarder', 'bridge'):
-            a[name]['source_sha'] = '2' * 40
-        absent = {a['forwarder']['sha256']: 'ct-2be3a19/ct-forwarder', a['bridge']['sha256']: 'ct-2be3a19/ct-bridge'}
         listing = listing_for(self.m)
-        for row in listing['processes']:
-            if row['role'] in release_cut.SLOT_ROLES:
-                row.pop('build', None)
-        self.assertEqual(self.audit(listing)['status'], 'REFUSED')                  # not pinned as build-field-absent
-        with mock.patch.dict(core_contracts.HEALTH_BUILD_ABSENT, absent):
-            report = self.audit(listing)
-            self.assertEqual(report['status'], 'OK', report['findings'])
-            reporting = copy.deepcopy(listing)
-            next(p for p in reporting['processes'] if p['role'] == 'fwd0')['build'] = '2' * 40
-            self.assertIn('fwd0: /health.build 222222222222 but ct-2be3a19/ct-forwarder has no build field',
-                          ' '.join(self.audit(reporting)['findings']))
-            foreign = listing_for(self.m, [('bridge1', '/artifacts/bridge/bin', 'f' * 64)])
-            next(p for p in foreign['processes'] if p['role'] == 'bridge1').pop('build', None)
-            self.assertEqual(self.audit(foreign)['status'], 'REFUSED')
-            # the declared upgrade pair in its window: build A (none) or build B (its source sha) both answer
-            swapped = copy.deepcopy(listing)
-            row = next(p for p in swapped['processes'] if p['role'] == 'fwd0')
-            row.update(build=a['forwarder_b']['source_sha'], files=dict(row['files'], **{
-                '/artifacts/forwarder/bin': a['forwarder_b']['sha256']}))
-            self.assertEqual(self.audit(swapped, swap={'fwd0': ('forwarder', 'forwarder_b')})['status'], 'OK')
-            self.assertEqual(self.audit(swapped)['status'], 'REFUSED')
+        swapped = copy.deepcopy(listing)
+        row = next(p for p in swapped['processes'] if p['role'] == 'fwd0')
+        row.update(build=a['forwarder_b']['source_sha'], files=dict(row['files'], **{
+            '/artifacts/forwarder/bin': a['forwarder_b']['sha256']}))
+        self.assertEqual(self.audit(swapped, swap={'fwd0': ('forwarder', 'forwarder_b')})['status'], 'OK')
+        self.assertEqual(self.audit(swapped)['status'], 'REFUSED')
 
     def test_red_a_host_aeronmd_of_another_version(self):
         listing = listing_for(self.m)
@@ -1191,9 +1181,9 @@ class PrecheckTest(unittest.TestCase):
 ME_JOURNAL = Path(__file__).resolve().parent / 'schemas' / 'me-journal-schema-4.xml'
 
 
-def record5(gid, behavior=2, source='me0', capacity=100000, wire=12):
+def record5(gid, behavior=2, source='me0', capacity=100000, wire=13, schema_version=2):
     block = struct.pack('<qqqIIIHB', 1, gid, 1472, 1, behavior, capacity, wire, 0)
-    frame = struct.pack('<HHHH', len(block), 5, 4, 1) + block
+    frame = struct.pack('<HHHH', len(block), 5, 4, schema_version) + block
     return '\n'.join([json.dumps({'kind': 'recording', 'source': source, 'recording': 0, 'start': 0, 'stop': 96, 'active': True}),
                       json.dumps({'kind': 'frame', 'source': source, 'recording': 0, 'position': 96, 'fragmented': False,
                                   'hex': frame.hex()}),
@@ -1223,18 +1213,18 @@ class RunDir:
         self.owner['genesis']['derivation'] = {'rule': core_contracts.GENESIS_DERIVATION, 'run_id': 'rc2-000000000001'}
         self.commands = []
         self.command(['ItCoreDriver', 'genesis', '/dev/shm/probe-aeron', 'x', hex(gid)], 0,
-                     'CoreConfig 1 result 0\nCoreConfig 2 result 0\nCoreConfig 3 result 0\nGLOBAL OPEN (bound through the bridge)\n')
+                     'CoreConfig 1 result 3\nGLOBAL OPEN (bound through the bridge)\n')
         for m in ('me0', 'me1', 'me2'):
             self.command(['JournalProbe', 'dump', f'source={m}'], 0, record5(gid, source=m))
         self.requests = [{'verb': 'money-dump', 'reply': {'meEpoch': 0, 'lastAppliedJournalSeq': 0}, 'at_ns': t0},
                          {'verb': 'money-dump', 'reply': {'meEpoch': gid, 'lastAppliedJournalSeq': 1, 'journalEnabled': True},
                           'at_ns': t0 + 8}]
         self.tap = [{'tap': 'admission', 'row': {'market': 0, 'state': 'SUSPENDED', 'reason': 'GENESIS', 'log_position': 6304,
-                                                 'at_ms': t0 // 10**6 + 1000}},
+                                                 'at_us': t0 // 10**3 + 1_000_000}},
                     {'tap': 'admission', 'row': {'market': 0, 'state': 'OPEN', 'reason': 'ADMIN', 'log_position': 90912,
-                                                 'at_ms': t0 // 10**6 + 5000}}]
+                                                 'at_us': t0 // 10**3 + 5_000_000}}]
         for m in ('ae0', 'ae1', 'ae2'):
-            write_ae_member(self.state, m, [core_config_payload(v, gid) for v in (1, 2, 3)])
+            write_ae_member(self.state, m, [core_config_payload(1, gid)])
         self.audit = {'status': 'OK', 'findings': [], 'members_up': {'me': 3, 'ae': 3}, 'stopped': []}
         self.write()
 
@@ -1277,8 +1267,8 @@ class ActivationRecordTest(unittest.TestCase):
         self.assertEqual(rec['core']['bound_epoch'], GID)
         self.assertEqual(len({rec['sources'][k] for k in ('me_genesis_id', 'core_genesis_id', 'core_bound_epoch')}), 3)
         self.assertEqual(rec['me']['record5'], {'journal_seq': 1, 'behavior_version': 2, 'ledger_capacity': 100000,
-                                                'max_wire_version': 12, 'decision': 'FRESH'})
-        self.assertEqual(rec['core']['config_sequence'], [[1, 'ACCEPTED'], [2, 'ACCEPTED'], [3, 'ACCEPTED']])
+                                                'max_wire_version': 13, 'decision': 'FRESH'})
+        self.assertEqual(rec['core']['config_sequence'], [[1, 'ADOPTED']])
         self.assertEqual(rec['gate'], [['SUSPENDED', 'GENESIS', 6304], ['OPEN', 'ADMIN', 90912]])
         self.assertEqual(rec['members_up'], {'me': 3, 'ae': 3})
         with contextlib.redirect_stdout(io.StringIO()):
@@ -1288,24 +1278,28 @@ class ActivationRecordTest(unittest.TestCase):
 
     def test_red_1_me_and_core_genesis_ids_differ(self):
         for m in ('ae0', 'ae1', 'ae2'):
-            write_ae_member(self.d.state, m, [core_config_payload(v, GID + 2) for v in (1, 2, 3)])
+            write_ae_member(self.d.state, m, [core_config_payload(1, GID + 2)])
         self.refused(f'core genesisId {GID + 2} != ME genesisId {GID}')
 
     def test_red_2_record_5_at_behaviour_1(self):
         self.d.commands[1]['output'] and Path(self.d.commands[1]['output']).write_text(record5(GID, behavior=1))
         self.refused('ME record 5 on me0: behaviorVersion 1, the activation needs 2')
 
-    def test_red_3_coreconfig_3_missing(self):
-        Path(self.d.commands[0]['output']).write_text('CoreConfig 1 result 0\nCoreConfig 2 result 0\n')
+    def test_red_3_the_genesis_coreconfig_refused(self):
+        Path(self.d.commands[0]['output']).write_text('CoreConfig 1 result 2\n')
         self.d.commands[0]['exit_code'] = 1; self.d.write()
-        self.refused('CoreConfig 3 not accepted', status='ABORTED')
+        self.refused("CoreConfig 1 not accepted (refused: [[1, 'REJECTED']])", status='ABORTED')
+
+    def test_red_9_record_5_of_journal_schema_version_1(self):
+        Path(self.d.commands[1]['output']).write_text(record5(GID, schema_version=1))
+        self.refused('ME record 5 on me0: schema 4 version 1 is not the pinned version 2')
 
     def test_red_4_gate_never_open_admin(self):
         self.d.tap = self.d.tap[:1]; self.d.write()
         self.refused('the gate never reached [OPEN, ADMIN]', status='INCOMPLETE')
 
     def test_red_5_a_forwarder_ready_before_the_gate_opened(self):
-        self.d.owner['boot']['phases']['forwarders_ready_ns'] = self.d.tap[1]['row']['at_ms'] * 10**6 - 10**9
+        self.d.owner['boot']['phases']['forwarders_ready_ns'] = self.d.tap[1]['row']['at_us'] * 10**3 - 10**9
         self.d.write()
         self.refused('forwarders ready before the gate opened')
 
@@ -1380,14 +1374,14 @@ class ActivationRecordTest(unittest.TestCase):
             path = d.state / 'core-genesis-life1.json'; path.write_text(json.dumps(reader))
             lives['1']['core_genesis_reader'] = {'path': str(path), 'sha256': h(path.read_bytes())}
         for m in ('ae0', 'ae1', 'ae2'):                    # the AE wipe: life 2's frames only
-            write_ae_member(d.state, m, [core_config_payload(v, gid2) for v in (1, 2, 3)])
+            write_ae_member(d.state, m, [core_config_payload(1, gid2)])
         lives['2']['core'] = {'genesis_id': hex(gid2)}
         d.command(['ItCoreDriver', 'genesis', '/dev/shm/probe-aeron', 'x', hex(gid2)], 0,
-                  'CoreConfig 1 result 0\nCoreConfig 2 result 0\nCoreConfig 3 result 0\nGLOBAL OPEN (bound through the bridge)\n')
+                  'CoreConfig 1 result 3\nGLOBAL OPEN (bound through the bridge)\n')
         d.requests.append({'verb': 'money-dump', 'reply': {'meEpoch': gid2, 'lastAppliedJournalSeq': 1}, 'at_ns': t0 + 8})
         tap2 = d.state / 'state/probe/tap-life2.jsonl'
         tap2.write_text(''.join(json.dumps({'tap': 'admission', 'row': {'market': 0, 'state': s, 'reason': r, 'log_position': p,
-                                                                     'at_ms': t0 // 10**6 + k * 1000}}) + '\n'
+                                                                     'at_us': t0 // 10**3 + k * 1_000_000}}) + '\n'
                                 for k, (s, r, p) in enumerate((('SUSPENDED', 'GENESIS', 6304), ('OPEN', 'ADMIN', 9000)), 1)))
         lives['2']['tap'] = {'path': str(tap2)}
         d.owner['tap'] = {'path': str(tap2)}
@@ -1421,17 +1415,17 @@ class ActivationRecordTest(unittest.TestCase):
         (r1, _), (r2, _) = recs
         self.assertEqual((r1['me']['genesisId'], r1['core']['genesisId'], r1['core']['bound_epoch']), (gid1, gid1, gid1))
         self.assertEqual((r2['me']['genesisId'], r2['core']['genesisId'], r2['core']['bound_epoch']), (gid2, gid2, gid2))
-        self.assertEqual(r2['core']['config_sequence'], [[1, 'ACCEPTED'], [2, 'ACCEPTED'], [3, 'ACCEPTED']])
+        self.assertEqual(r2['core']['config_sequence'], [[1, 'ADOPTED']])
         self.assertEqual(release_cut.check_record_set([r1, r2]), [])
         self.assertTrue((d.run / 'rc2-activation-record-life2.json').is_file())
 
-    def test_a_behaviour_step_past_the_genesis_ladder_is_not_a_set_difference(self):
+    def test_a_config_past_the_genesis_record_is_not_a_set_difference(self):
         def rec(seq):
-            return {'core': {'config_sequence': [[v, 'ACCEPTED'] for v in seq]}}
-        self.assertEqual(release_cut.check_record_set([rec([1, 2, 3]), rec([1, 2, 3, 4])]), [])
-        self.assertIn('CoreConfig acceptance differs', ' '.join(release_cut.check_record_set([rec([1, 2, 3]), rec([1, 2])])))
-        refused = {'core': {'config_sequence': [[1, 'ACCEPTED'], [2, 'ACCEPTED'], [3, 'REFUSED']]}}
-        self.assertIn('CoreConfig acceptance differs', ' '.join(release_cut.check_record_set([rec([1, 2, 3, 4]), refused])))
+            return {'core': {'config_sequence': [[v, 'ADOPTED' if v == 1 else 'ACCEPTED'] for v in seq]}}
+        self.assertEqual(release_cut.check_record_set([rec([1]), rec([1, 2])]), [])
+        self.assertIn('CoreConfig acceptance differs', ' '.join(release_cut.check_record_set([rec([1]), rec([])])))
+        refused = {'core': {'config_sequence': [[1, 'REFUSED']]}}
+        self.assertIn('CoreConfig acceptance differs', ' '.join(release_cut.check_record_set([rec([1, 2]), refused])))
 
     def test_a_regenesis_without_its_life_evidence_is_refused(self):
         rid = 'rc2-000000000001'

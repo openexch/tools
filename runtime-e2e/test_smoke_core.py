@@ -180,7 +180,7 @@ class MarketDataCutTest(unittest.TestCase):
     def check(self, m, world=None, cls='rig'):
         import release_cut
         world = world or self.builder.world
-        return [rule + ' ' + text for rule, text in release_cut.check(m, world.m, cls, old_pins=world.pins).items]
+        return [rule + ' ' + text for rule, text in release_cut.check(m, world.m, cls).items]
 
     def test_a_cut_of_layout_5_stages_its_own_oe_marketdata(self):
         import hashlib
@@ -206,7 +206,6 @@ class MarketDataCutTest(unittest.TestCase):
         import release_cut
         import test_release_cut
         world = test_release_cut.World(self.builder.root / 'cut4', 'rc2-cut/4')
-        world.pins.update(self.builder.world.pins)
         path = self.builder.root / 'rc2-cut-4-manifest.json'
         path.write_text(json.dumps(world.m))
         self.assertNotIn('oe-marketdata', world.m['artifacts'])
@@ -226,7 +225,7 @@ class MarketDataCutTest(unittest.TestCase):
         self.assertTrue(any('is not a build of the cut\'s gateway' in t for t in self.check(bad, world)))
         (root / 'gw/CMakeCache.txt').write_text('CMAKE_CXX_FLAGS:STRING=-DMD_NC_COMMIT_SPLIT\n')
         self.assertTrue(any(t.startswith('K3') and 'control define' in t for t in self.check(m, world)))
-        refused = release_cut.check(m, world.m, 'product', old_pins=world.pins).items
+        refused = release_cut.check(m, world.m, 'product').items
         self.assertTrue(any('not an artifact of cut' in text for _, text in refused))
 
 

@@ -23,19 +23,19 @@ import sys
 # table -> (columns in dump order, primary key)
 HISTORY_TABLES = {
     'oe_order_events': (['journal_seq', 'order_id', 'user_id', 'event', 'status', 'core_log_position', 'liquidity',
-                         'me_epoch', 'me_journal_seq', 'me_log_position', 'me_timestamp_ms', 'trade_id', 'last_price',
-                         'last_qty', 'hold_remaining', 'at_ms', 'payload'], ['journal_seq']),
+                         'me_epoch', 'me_journal_seq', 'me_log_position', 'me_timestamp_us', 'trade_id', 'last_price',
+                         'last_qty', 'hold_remaining', 'at_us', 'payload'], ['journal_seq']),
     'oe_orders': (['order_id', 'user_id', 'client_order_id', 'market_id', 'side', 'type', 'time_in_force', 'price',
                    'stop_price', 'quantity', 'filled_quantity', 'remaining_quantity', 'status', 'reason', 'me_reason',
-                   'me_order_id', 'hold_asset_id', 'hold_amount', 'hold_remaining', 'created_at_ms', 'updated_at_ms',
+                   'me_order_id', 'hold_asset_id', 'hold_amount', 'hold_remaining', 'created_at_us', 'updated_at_us',
                    'last_event_seq', 'last_log_position'], ['order_id']),
-    'oe_fills': (['trade_id', 'order_id', 'user_id', 'market_id', 'side', 'price', 'quantity', 'maker', 'executed_at_ms',
-                  'event_seq', 'core_log_position', 'me_epoch', 'me_journal_seq', 'me_log_position', 'me_timestamp_ms'],
+    'oe_fills': (['trade_id', 'order_id', 'user_id', 'market_id', 'side', 'price', 'quantity', 'maker', 'executed_at_us',
+                  'event_seq', 'core_log_position', 'me_epoch', 'me_journal_seq', 'me_log_position', 'me_timestamp_us'],
                  ['trade_id', 'order_id']),
 }
 # The money projection's two tables without ingested_at (its insert time, a wall clock)
 MONEY_TABLES = {
-    'money_journal': (['journal_seq', 'log_position', 'movement_type', 'cluster_time_ms', 'user_id', 'asset_id', 'amount', 'balance_after',
+    'money_journal': (['journal_seq', 'log_position', 'movement_type', 'cluster_time_us', 'user_id', 'asset_id', 'amount', 'balance_after',
                        'trade_id', 'market_id', 'price', 'quantity', 'buyer_user_id', 'seller_user_id', 'taker_is_buy'],
                       ['journal_seq']),
     'money_journal_leg': (['journal_seq', 'leg_no', 'user_id', 'asset_id', 'asset_role', 'balance_after', 'delta'],

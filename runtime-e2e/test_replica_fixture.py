@@ -182,6 +182,14 @@ class ReplicaFixtureTest(unittest.TestCase):
         self.assertIn('/artifacts/shadow/bin', command[2])
         self.assertEqual((env['TRANSPORT_DRIVER_MODE'], env['AERON_DIR']), ('external', '/dev/shm/aeron-shadow0'))
 
+    def test_every_member_and_the_replica_state_the_cluster_time_unit_us(self):
+        """cluster-kit 0.1.43: CLUSTER_TIME_UNIT is required on the members and the replica and only ``us`` boots."""
+        f = bare_fixture(replica_manifest(self.dir, 'shadow'))
+        for engine in ('ae', 'me'):
+            for i in range(3):
+                self.assertEqual(f.engine_env(engine, i)['CLUSTER_TIME_UNIT'], 'us')
+        self.assertEqual(f.replica_env()['CLUSTER_TIME_UNIT'], 'us')
+
     def test_the_reserved_slot_stays_reserved_without_a_replica(self):
         f = bare_fixture(test_core_fixture.manifest(self.dir), KeyRing())
         self.assertEqual(f.start_slot('shadow0')['state'], 'RESERVED')
