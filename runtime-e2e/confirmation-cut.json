@@ -1,5 +1,5 @@
 {
- "money_schema_version": 11,
+ "money_schema_version": 12,
  "note": "Confirmation plan of the cutover cut (confirmation.py): the union of the embedded and external night sets, the external-engine legs of the failover drills and the embedded legs of the activation cases, the gateway and projection control kinds, the cutover smoke with its controls, the red proofs, the observation drill, the market-data drills, core-boot and the console rollout gate. The A05 upgrade, cross-version and rollback cases are retired with the clean genesis; they come back as a designed upgrade suite after v1.0.0. Every entry runs both engine driver modes unless its class is one-mode with a cite.",
  "rows": {
   "RC1": [
