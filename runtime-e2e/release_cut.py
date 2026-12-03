@@ -27,7 +27,7 @@ refuses, 0 when none does. The rules:
       artifact, a staged file or a process; the cut's ``tools`` block is the one place the core-bridge jar may appear, as
       the CoreDump command-line tool (``money-check --store core``), which no fixture slot or nightly entry ever runs
   K6  a genesis block that does not state the genesis record (GENESIS_RECORD: ME configVersion 1, behaviour 2, maxWireVersion 13;
-      core configVersions [1], behaviour 4, maxWireVersion 11) explicitly, with these values and types, two genesisId values,
+      core configVersions [1], behaviour 4, maxWireVersion 12) explicitly, with these values and types, two genesisId values,
       or a constant genesisId in a product kind
   K7  a driver profile value other than external or embedded, or a prod profile with an embedded process
   K8  a substrate block whose Aeron versions differ
@@ -152,9 +152,9 @@ ME_GENESIS_KEYS = {'configVersion', 'behaviorVersion', 'commandLedgerCapacity', 
 CORE_GENESIS_KEYS = {'configVersions', 'behaviorVersion', 'maxWireVersion', 'genesisId'}
 # The genesis record each cluster takes, every value explicit in the cut's genesis block (K6; a missing key is K9 too): the
 # ME records EngineConfig 1 at behaviour 2 and wire ceiling 13 (order schema 13); the core ADOPTs one CoreConfig,
-# configVersion 1 at behaviour 4 and wire ceiling 11 (money schema 11). A value of another type (true for 1) is refused.
+# configVersion 1 at behaviour 4 and wire ceiling 12 (money schema 12). A value of another type (true for 1) is refused.
 GENESIS_RECORD = {'me': {'configVersion': 1, 'behaviorVersion': 2, 'maxWireVersion': 13},
-                  'core': {'configVersions': [1], 'behaviorVersion': 4, 'maxWireVersion': 11}}
+                  'core': {'configVersions': [1], 'behaviorVersion': 4, 'maxWireVersion': 12}}
 PER_GENESIS = 'per-genesis'
 PROFILE_NAMES = {'prod', 'dev'}
 BUILD_RECORD_KEYS = {'path', 'sha256'}

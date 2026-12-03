@@ -135,7 +135,7 @@ class World:
             'artifacts': art, 'harness': harness,
             'genesis': {'me': {'configVersion': 1, 'behaviorVersion': 2, 'commandLedgerCapacity': 100000, 'maxWireVersion': 13,
                                'genesisId': 'per-genesis'},
-                        'core': {'configVersions': [1], 'behaviorVersion': 4, 'maxWireVersion': 11,
+                        'core': {'configVersions': [1], 'behaviorVersion': 4, 'maxWireVersion': 12,
                                  'genesisId': 'per-genesis'}, 'order': ['me', 'bridges', 'core']},
             'driver_profiles': {'prod': {p: 'external' for p in release_cut.PROCESSES},
                                 'dev': {**{p: 'embedded' for p in ('me', 'ae', 'projector')}, 'forwarder': 'external',
@@ -447,7 +447,7 @@ class RuleRedTest(CheckerBase):
                      lambda m: m['genesis']['core'].update(configVersions=[1, 2, 3]),
                      lambda m: m['genesis']['core'].update(configVersions=[1.0]),
                      lambda m: m['genesis']['core'].update(behaviorVersion=3),
-                     lambda m: m['genesis']['core'].update(maxWireVersion=10),
+                     lambda m: m['genesis']['core'].update(maxWireVersion=11),
                      lambda m: m['genesis']['core'].update(genesisId=7),
                      lambda m: [m['genesis'][k].update(genesisId=15112027) for k in ('me', 'core')]):
             m = copy.deepcopy(self.w.m); edit(m)
@@ -462,7 +462,7 @@ class RuleRedTest(CheckerBase):
     def test_k6_every_genesis_record_value_is_explicit(self):
         """Strict: the core behaviour, the core and ME wire ceilings and the core's one CoreConfig are stated in the cut,
         never defaulted. A missing key is refused by name (K9 for the key, K6 for the record value)."""
-        for scope, key, want in (('core', 'behaviorVersion', 4), ('core', 'maxWireVersion', 11), ('core', 'configVersions', [1]),
+        for scope, key, want in (('core', 'behaviorVersion', 4), ('core', 'maxWireVersion', 12), ('core', 'configVersions', [1]),
                                  ('me', 'maxWireVersion', 13), ('me', 'behaviorVersion', 2), ('me', 'configVersion', 1)):
             m = copy.deepcopy(self.w.m); del m['genesis'][scope][key]
             with self.subTest(scope=scope, key=key):
@@ -471,7 +471,7 @@ class RuleRedTest(CheckerBase):
                 self.assertIn(('K9', f'genesis.{scope}: missing key(s) {key}'), found.items)
         self.assertEqual(release_cut.GENESIS_RECORD, {'me': {'configVersion': 1, 'behaviorVersion': 2, 'maxWireVersion': 13},
                                                       'core': {'configVersions': [1], 'behaviorVersion': 4,
-                                                               'maxWireVersion': 11}})
+                                                               'maxWireVersion': 12}})
         m = copy.deepcopy(self.w.m); m['genesis']['core']['behaviorVersion'] = 3
         self.assertIn(('K6', 'genesis.core.behaviorVersion must be 4, got 3'), self.check(m).items)
 

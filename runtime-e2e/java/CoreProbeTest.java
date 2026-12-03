@@ -1101,7 +1101,7 @@ public final class CoreProbeTest {
         p.listener = p.new Listener();
         p.listener.expectCorrelation = 6;
         final CoreConfigReportEncoder e = new CoreConfigReportEncoder().wrapAndApplyHeader(BUF, 0, HDR).correlationId(6)
-                .configVersion(1).behaviorVersion(4).maxWireVersion(11).limitsVersion(0).requestTtlMs(900_000).requestPerUserCap(256)
+                .configVersion(1).behaviorVersion(4).maxWireVersion(12).limitsVersion(0).requestTtlMs(900_000).requestPerUserCap(256)
                 .orderEventRingCapacity(65_536).gateState(GateState.OPEN).asOfLogPosition(128).genesisId(4242424242424242L);
         e.gateReasons().clear();
         final CoreConfigReportEncoder.MarketsEncoder m = e.marketsCount(1).next().marketId(1).symbol("BTC-USD").baseAssetId(1)
@@ -1115,6 +1115,6 @@ public final class CoreProbeTest {
                 && row.contains("\"orderEventRingCapacity\":65536") && row.contains("\"symbol\":\"BTC-USD\"")
                 && row.contains("\"minQuantity\":1") && row.contains("\"riskConfigVersion\":2") && row.contains("\"code\":\"USD\"")
                 && row.contains("\"gateState\":\"OPEN\"") && row.contains("\"genesisId\":4242424242424242")
-                && row.contains("\"maxWireVersion\":11"), "config report " + p.rows);
+                && row.contains("\"maxWireVersion\":12"), "config report " + p.rows);
     }
 }
