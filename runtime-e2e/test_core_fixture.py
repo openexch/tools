@@ -966,7 +966,9 @@ class DrillConstructorTest(unittest.TestCase):
     def test_drill_constructor_refuses_a_non_enforced_me_before_touching_the_box(self):
         with tempfile.TemporaryDirectory() as temp:
             m = manifest(temp); path = Path(temp) / 'm.json'; path.write_text(json.dumps(m))
-            with self.assertRaisesRegex(Violation, 'ME credential mode must be enforced for drills'):
+            # the CPU count is pinned like the other manifest tests (cpu_count=24): the host's own may be smaller
+            with mock.patch('os.cpu_count', return_value=24), \
+                    self.assertRaisesRegex(Violation, 'ME credential mode must be enforced for drills'):
                 CoreFixture(path, drill=True)
             self.assertFalse(Path(m['state_root']).exists())
 

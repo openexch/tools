@@ -55,7 +55,7 @@ func main() {
 	binanceURL := flag.String("binance-url", envOr("SIM_BINANCE_URL", "wss://stream.binance.com:9443/ws"), "Binance WS base URL")
 	globalOps := flag.Float64("global-ops", 100, "global gateway operations/sec cap across all markets")
 	healthAddr := flag.String("health-addr", envOr("SIM_HEALTH_ADDR", "127.0.0.1:8090"), "health/metrics/control listen address (empty = disabled)")
-	corsOrigin := flag.String("cors-origin", envOr("SIM_CORS_ORIGIN", "https://trade.openexch.io"), "browser origin asserted by the CORS canary")
+	corsOrigin := flag.String("cors-origin", envOr("SIM_CORS_ORIGIN", ""), "browser origin asserted by the CORS canary, e.g. https://trade.example.com (required in run mode, no default)")
 	publicURL := flag.String("public-url", envOr("SIM_PUBLIC_URL", ""), "public gateway edge probed by the CORS canary (empty = local only)")
 	edgeWS := flag.String("edge-ws-url", envOr("SIM_EDGE_WS_URL", ""), "public market-data WS to watch, the path a visitor uses; empty registers edge_feed_fresh as a failing critical check (text SIM_EDGE_WS_URL not configured)")
 	bridgeHealth := flag.String("bridge-health-url", envOr("SIM_BRIDGE_HEALTH_URL", "http://127.0.0.1:9600/health"), "settlement bridge health endpoint; a HALTED bridge stops all money settlement and leaks holds; empty registers settlement_flowing as a failing critical check")
@@ -75,6 +75,9 @@ func main() {
 		cfg.StreamURL = ""
 	} else if *mode == "run" && cfg.StreamURL == "" {
 		refuseConfig("SIM_STREAM_URL", "-stream-url is required in run mode (or -user-stream=false to run on reconcile passes only)")
+	}
+	if *mode == "run" && *corsOrigin == "" {
+		refuseConfig("SIM_CORS_ORIGIN", "-cors-origin is required in run mode: the browser origin the CORS canary asserts (no default host)")
 	}
 	var err error
 	if cfg.FaucetMax, err = parseFaucetMax(*faucetMax); err != nil {

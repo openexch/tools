@@ -564,8 +564,12 @@ class DrillRegistryTest(unittest.TestCase):
         out = Path(self.dir) / 'out'
         runner = Path(projection_drills.__file__).with_name('runner.py')
         with mock.patch.dict('os.environ', {}):
-            r = subprocess.run([sys.executable, str(runner), '--manifest', str(manifest), '--scenario', 'history-freshness',
-                                '--output', str(out)], capture_output=True, text=True, timeout=120)
+            # the runner in a child with the CPU count pinned like the other manifest tests (cpu_count=24): the host's own
+            # may be smaller, and the manifest's cpusets would then be refused before the plan is judged
+            pinned = ('import os, runpy, sys; os.cpu_count = lambda: 24; sys.argv = sys.argv[1:]; '
+                      'sys.path.insert(0, os.path.dirname(sys.argv[0])); runpy.run_path(sys.argv[0], run_name="__main__")')
+            r = subprocess.run([sys.executable, '-c', pinned, str(runner), '--manifest', str(manifest), '--scenario',
+                                'history-freshness', '--output', str(out)], capture_output=True, text=True, timeout=120)
         self.assertNotEqual(r.returncode, 0)
         result = json.loads((out / 'result.json').read_text())
         self.assertEqual(result['status'], 'INCONCLUSIVE')

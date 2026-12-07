@@ -16,7 +16,7 @@ import (
 // local gateway and the public edge, where that outage lived.
 type CORSProbe struct {
 	Registry *Registry
-	Origin   string   // e.g. https://trade.openexch.io
+	Origin   string   // e.g. https://trade.example.com
 	Targets  []Target // endpoints to probe
 	Interval time.Duration
 

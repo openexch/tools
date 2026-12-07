@@ -115,6 +115,7 @@ class SimTest(unittest.TestCase):
         self.assertEqual(argv[argv.index('-faucet-max') + 1], '0:3000000,1:15')
         self.assertEqual(argv[argv.index('-api-keys-file') + 1], '/data/sim-keys')
         self.assertEqual(argv[argv.index('-bridge-health-url') + 1], '')
+        self.assertEqual(argv[argv.index('-cors-origin') + 1], 'https://fixture.invalid')
         self.assertFalse(any('X-API-Key' in a or 'Bearer' in a for a in argv))
 
     def test_caps_cover_the_simulator_floats_in_one_deposit(self):

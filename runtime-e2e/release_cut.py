@@ -25,7 +25,7 @@ refuses, 0 when none does. The rules:
       cross-version and upgrade kinds are retired with the clean genesis; they come back as a designed upgrade suite)
   K5  a retired artifact (core-bridge or assets-bridge, oms-app, match-gateway) in a core-topology manifest, as a product
       artifact, a staged file or a process; the cut's ``tools`` block is the one place the core-bridge jar may appear, as
-      the CoreDump command-line tool (``money-check --store core``), which no fixture slot or nightly entry ever runs
+      the CoreDump command-line tool (``money-check``), which no fixture slot or nightly entry ever runs
   K6  a genesis block that does not state the genesis record (GENESIS_RECORD: ME configVersion 1, behaviour 2, maxWireVersion 13;
       core configVersions [1], behaviour 4, maxWireVersion 12) explicitly, with these values and types, two genesisId values,
       or a constant genesisId in a product kind
