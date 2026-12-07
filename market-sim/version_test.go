@@ -61,8 +61,21 @@ func TestEmptyEnvironmentRefusesWith78NamingTheKey(t *testing.T) {
 }
 
 func TestBadFaucetCapRefusesWith78(t *testing.T) {
-	out, code := runMain(t, nil, "-user-stream=false", "-faucet-max=nonsense")
+	out, code := runMain(t, nil, "-user-stream=false", "-cors-origin=https://trade.example.com", "-faucet-max=nonsense")
 	if code != exitConfig || !strings.Contains(out, "market-sim config: SIM_FAUCET_MAX: ") {
 		t.Fatalf("exit %d, output %q", code, out)
+	}
+}
+
+// The CORS canary's origin has no default host: run mode without -cors-origin is refused with 78, naming the key.
+func TestRunWithoutCORSOriginRefusesWith78(t *testing.T) {
+	out, code := runMain(t, nil, "-stream-url=ws://127.0.0.1:1/ws/v2")
+	if code != exitConfig || !strings.Contains(out, "market-sim config: SIM_CORS_ORIGIN: ") {
+		t.Fatalf("exit %d, output %q", code, out)
+	}
+	// seed and once do not run the canary: the origin is not asked for there (refused later for a missing key file)
+	out, code = runMain(t, nil, "-mode=once")
+	if strings.Contains(out, "SIM_CORS_ORIGIN") {
+		t.Fatalf("-mode=once asked for the CORS origin: exit %d, output %q", code, out)
 	}
 }

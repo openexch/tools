@@ -181,13 +181,18 @@ def footprint_summary(samples):
     return out
 
 
+SIM_CORS_ORIGIN = 'https://fixture.invalid'
+
+
 def sim_argv(binary, gateway, stream, keys_file, health, seconds, stats_file, caps):
     """The simulator's command line: its default bot mix and rate, the GBM reference (the fixture has no internet), no
-    bridge or edge checks (not fixture roles), its keyed-request counters written every 30 s."""
+    bridge or edge checks (not fixture roles), its keyed-request counters written every 30 s. The CORS canary's origin
+    is required in run mode; the fixture gateway lists no CORS origin, so the reserved .invalid host asserts nothing real."""
     faucet = ','.join(f'{a}:{v}' for a, v in sorted(caps.items()))
     return ['timeout', '-s', 'INT', str(seconds), binary, '-mode=run', '-gateway-url', f'http://{gateway}',
             '-stream-url', f'ws://{stream}/ws/v2', '-api-keys-file', keys_file, '-faucet-max', faucet, '-source', 'gbm',
-            '-health-addr', health, '-bridge-health-url', '', '-anchor-file', '', '-keyed-stats-file', stats_file,
+            '-health-addr', health, '-cors-origin', SIM_CORS_ORIGIN, '-bridge-health-url', '', '-anchor-file', '',
+            '-keyed-stats-file', stats_file,
             '-keyed-stats-interval', '30s']
 
 

@@ -17,10 +17,11 @@ go test ./...
 
 # Continuous simulation plus the health server
 ./market-sim -mode=run -gateway-url=http://127.0.0.1:8080 -stream-url=ws://127.0.0.1:8081/ws/v2 \
-  -api-keys-file=/path/sim-keys -faucet-max=0:10000,1:5 -keyed-stats-file=/path/keyed.json
+  -cors-origin=https://trade.example.com -api-keys-file=/path/sim-keys -faucet-max=0:10000,1:5 \
+  -keyed-stats-file=/path/keyed.json
 ```
 
-The release binary is the linux/arm64 cross-build of `runtime-e2e/arm64_sibling.py go-build`: pure Go, built twice from `git archive <commit>` and refused unless the two builds are byte-equal, with the commit linked in as `main.sourceSha`. A setting the simulator cannot run with (no `-stream-url` in run mode, a bad `-faucet-max`, missing API keys, no markets) is refused before anything is sent, with exit 78 and the key's name.
+The release binary is the linux/arm64 cross-build of `runtime-e2e/arm64_sibling.py go-build`: pure Go, built twice from `git archive <commit>` and refused unless the two builds are byte-equal, with the commit linked in as `main.sourceSha`. A setting the simulator cannot run with (no `-stream-url` or `-cors-origin` in run mode, a bad `-faucet-max`, missing API keys, no markets) is refused before anything is sent, with exit 78 and the key's name.
 
 Gateway side: `GATEWAY_AUTH_MODES` and `STREAM_AUTH_MODES` include `api-key`, with the same keys in `GATEWAY_API_KEYS_FILE`. Seeding needs the treasury lane (`GATEWAY_TREASURY_CREDENTIAL` and `GATEWAY_ALLOW_TREASURY_LANE=1`).
 
@@ -67,7 +68,7 @@ Flags win over environment variables. `./market-sim -h` lists every flag with it
 | `-source` | `SIM_SOURCE` | `auto` (`auto`, `binance`, `gbm`) |
 | `-binance-url` | `SIM_BINANCE_URL` | `wss://stream.binance.com:9443/ws` |
 | `-health-addr` | `SIM_HEALTH_ADDR` | `127.0.0.1:8090` (empty disables) |
-| `-cors-origin` | `SIM_CORS_ORIGIN` | origin the CORS canary asserts |
+| `-cors-origin` | `SIM_CORS_ORIGIN` | none; required in run mode: the browser origin the CORS canary asserts |
 | `-public-url` | `SIM_PUBLIC_URL` | public gateway edge probed by the CORS canary (empty: only the local gateway is probed, there is no `cors_public` check) |
 | `-edge-ws-url` | `SIM_EDGE_WS_URL` | public market-data WebSocket to watch, the path a visitor uses; required: empty registers `edge_feed_fresh` as a failing critical check with the text `SIM_EDGE_WS_URL not configured`, so the simulator reads unhealthy |
 | `-bridge-health-url` | `SIM_BRIDGE_HEALTH_URL` | `http://127.0.0.1:9600/health`; empty registers `settlement_flowing` as a failing critical check with the text `SIM_BRIDGE_HEALTH_URL not configured` |
