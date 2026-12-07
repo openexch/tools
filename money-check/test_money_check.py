@@ -26,8 +26,8 @@ from money_check import (  # noqa: E402
 )
 
 class SourceSelection(unittest.TestCase):
-    """The ledger source is never defaulted: --store core is required, and a flag of the retired Redis and OMS stack
-    is a usage error (64), never 2 (an invariant violated)."""
+    """The core is the only ledger source and no flag chooses one: --store and the flags of the retired Redis and OMS
+    stack are usage errors (64), never 2 (an invariant violated)."""
 
     def run_main(self, argv):
         import contextlib
@@ -37,34 +37,29 @@ class SourceSelection(unittest.TestCase):
             code = main(argv)
         return code, err.getvalue()
 
-    def test_no_store_is_refused(self):
-        code, err = self.run_main(["--cut", "cut.json"])
-        self.assertEqual(code, 64)
-        self.assertIn("--store", err)
-
-    def test_only_the_core_store_exists(self):
-        for value in ("redis", "ae", "nope"):
-            with self.subTest(store=value):
-                code, err = self.run_main(["--store", value])
+    def test_store_is_unknown(self):
+        for argv in (["--store", "core"], ["--store=core"], ["--store", "redis"]):
+            with self.subTest(argv=argv):
+                code, err = self.run_main(argv)
                 self.assertEqual(code, 64)
-                self.assertIn("invalid choice", err)
+                self.assertIn("unrecognized arguments", err)
 
     def test_retired_stack_flags_are_unknown(self):
         for flag in ("--oms-url", "--redis-host", "--redis-port", "--redis-db", "--sim-log", "--extra-deposits",
                      "--users", "--asset-map", "--loop", "--max-sweeps", "--tolerance", "--http-timeout",
-                     "--ae-dump-cmd", "--core-dump-cmd", "--ae-timeout"):
+                     "--ae-dump-cmd", "--core-dump-cmd", "--ae-timeout", "--store"):
             with self.subTest(flag=flag):
-                code, err = self.run_main(["--store", "core", flag, "x"])
+                code, err = self.run_main([flag, "x"])
                 self.assertEqual(code, 64)
                 self.assertIn("unrecognized arguments", err)
 
     def test_an_abbreviated_flag_is_refused(self):
-        code, _ = self.run_main(["--store", "core", "--funding", "f.json"])
+        code, _ = self.run_main(["--funding", "f.json"])
         self.assertEqual(code, 64)
 
-    def test_negative_control_the_core_store_parses(self):
-        args = build_arg_parser().parse_args(["--store", "core", "--cut", "cut.json", "--core-timeout", "5"])
-        self.assertEqual((args.store, args.cut, args.core_timeout), ("core", "cut.json", 5))
+    def test_negative_control_the_core_flags_parse(self):
+        args = build_arg_parser().parse_args(["--cut", "cut.json", "--core-timeout", "5"])
+        self.assertEqual((args.cut, args.core_timeout), ("cut.json", 5))
 
 
 class CoreReadEnvironment(unittest.TestCase):
@@ -72,7 +67,7 @@ class CoreReadEnvironment(unittest.TestCase):
     own names. CoreDump builds its ingress endpoints with the cluster-kit port math, whose stride defaults to 0, so a
     dump without the stride sends all three members' requests to one port on a box that runs several members."""
 
-    ARGV = ["--store", "core", "--core-addresses", "10.0.0.1,10.0.0.2,10.0.0.3", "--core-port-base", "9300",
+    ARGV = ["--core-addresses", "10.0.0.1,10.0.0.2,10.0.0.3", "--core-port-base", "9300",
             "--local-host", "10.0.0.9", "--driver-mode", "embedded"]
 
     # CoreDump's names (BridgeConfig.fromEnv, ClusterPorts.stride) against the reader's names (CoreProbe)
@@ -107,7 +102,7 @@ class CoreReadEnvironment(unittest.TestCase):
 
 
 class CoreProgramsFromTheCut(unittest.TestCase):
-    """--store core runs CoreDump (tools.core-dump) and the order snapshot reader (harness.core_probe on
+    """money_check runs CoreDump (tools.core-dump) and the order snapshot reader (harness.core_probe on
     artifacts.core-cluster.jar) from the cut's bytes, re-hashed; no cut, a missing entry or other bytes refuse to run."""
 
     def setUp(self):
@@ -301,9 +296,9 @@ class CoreExpectedSide(unittest.TestCase):
         import io
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            code = main(["--store", "core"])
+            code = main([])
         self.assertEqual(code, 1)
-        self.assertIn("--store core needs --core-metrics", err.getvalue())
+        self.assertIn("money_check needs --core-metrics", err.getvalue())
 
     def test_a_hold_on_an_order_that_is_not_live_is_a_residual_hold(self):
         d, orders = CLEAN
@@ -430,7 +425,7 @@ class CoreExpectedSide(unittest.TestCase):
             keys.append(p)
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            code = main(["--store", "core", "--tool-key-file", keys[0], "--admin-key-file", keys[1], "--cut",
+            code = main(["--tool-key-file", keys[0], "--admin-key-file", keys[1], "--cut",
                          os.path.join(tmp.name, "missing.json"), "--core-metrics", "http://127.0.0.1:9/metrics"])
         self.assertEqual(code, 1)
         self.assertIn("not a readable cut manifest", err.getvalue())

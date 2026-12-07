@@ -164,7 +164,7 @@ def money_check_argv(fixture, point, users):
     """The money-check command of one quiesce point, as it runs in the probe container."""
     nodes, ports = fixture.m['nodes'], fixture.m['ports']
     mode, aeron_dir = money_check_driver(fixture)
-    return ['python3', '-I', '/data/mc/money_check.py', '--store', 'core', '--cut', '/data/mc/cut.json',
+    return ['python3', '-I', '/data/mc/money_check.py', '--cut', '/data/mc/cut.json',
             '--artifact-root', '/data/mc/jars', '--core-addresses', ','.join(nodes[f'ae{i}'] for i in range(3)),
             '--core-port-base', str(ports['ae_base']), '--core-port-stride', '100', '--local-host', nodes['probe'],
             '--driver-mode', mode, *(['--aeron-dir', aeron_dir] if aeron_dir else []),

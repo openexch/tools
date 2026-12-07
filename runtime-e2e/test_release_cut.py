@@ -351,7 +351,7 @@ class CutLayoutTest(CheckerBase):
         return m
 
     def test_the_core_dump_jar_is_accepted_as_a_tool(self):
-        """money-check --store core runs CoreDump from the cut: the bridge jar is a tool there, never a service artifact."""
+        """money-check runs CoreDump from the cut: the bridge jar is a tool there, never a service artifact."""
         m = self.tool(copy.deepcopy(self.w.m))
         self.assertEqual(self.check(m).items, [])
         self.assertEqual(release_cut.tool_path(m, 'core-dump')[0], Path(m['tools']['core-dump']['path']))

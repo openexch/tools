@@ -7,8 +7,8 @@ order snapshot, both run from the release cut's jars (--cut MANIFEST, re-hashed 
 withdrawals) from the money history (--money-history-dsn) or a funding file written from it (--funding-file). It never
 writes to the core or the money history.
 
-The source is never defaulted: --store core is required (it is the only store), and exactly one funding source must be
-named. A command line without them is refused.
+There is one ledger source, the core, and no flag that chooses one. Exactly one funding source must be named; a
+command line without one is refused.
 
 Exit codes:  0 = every check judged and passed   2 = an invariant was violated
              1 = operational error (core unreachable, a missing setting, CoreDump timeout: CoreDump's own exit 3 is
@@ -29,8 +29,6 @@ import core_expected  # noqa: E402
 
 def build_arg_parser():
     p = _Parser(description="Read-only money invariant checker of the Open Exchange core.", allow_abbrev=False)
-    p.add_argument("--store", choices=["core"], required=True,
-                  help="ledger source (required, no default): core, via CoreDump and the core's order snapshot")
     p.add_argument("--cut", default=None, metavar="MANIFEST",
                   help="release cut manifest; CoreDump (tools.core-dump) and the order snapshot reader "
                        "(harness.core_probe on artifacts.core-cluster.jar) run from its jars (required)")
@@ -72,11 +70,11 @@ def core_env(args, tool_key, admin_key):
     """The environment of the two reads: the core's address in each program's own names, the driver mode, the key."""
     stride = args.core_port_stride
     if args.core_port_base is None:
-        raise core_expected.OperationalError("--store core needs --core-port-base")
+        raise core_expected.OperationalError("money_check needs --core-port-base")
     for flag, value in (("--core-addresses", args.core_addresses), ("--local-host", args.local_host),
                         ("--driver-mode", args.driver_mode)):
         if not value:
-            raise core_expected.OperationalError(f"--store core needs {flag}")
+            raise core_expected.OperationalError(f"money_check needs {flag}")
     if (args.driver_mode == "external") != bool(args.aeron_dir):
         raise core_expected.OperationalError("--aeron-dir is required with --driver-mode external and refused with embedded")
     common = {"AERON_DIR": args.aeron_dir} if args.aeron_dir else {}
@@ -121,7 +119,7 @@ def core_main(args):
     try:
         urls = [u.strip() for u in (args.core_metrics or "").split(",") if u.strip()]
         if not urls:
-            raise core_expected.OperationalError("--store core needs --core-metrics: without the members' /metrics the "
+            raise core_expected.OperationalError("money_check needs --core-metrics: without the members' /metrics the "
                                                  "core counters and the money journal head are not read")
         tool_key = core_expected.read_key(args.tool_key_file, "--tool-key-file")
         admin_key = core_expected.read_key(args.admin_key_file, "--admin-key-file")
@@ -129,7 +127,7 @@ def core_main(args):
         dump_argv, probe_argv = core_expected.cut_programs(args.cut, args.artifact_root, java)
         env = core_env(args, tool_key, admin_key)
         if bool(args.money_history_dsn) == bool(args.funding_file):
-            raise core_expected.OperationalError("--store core needs exactly one funding source: --money-history-dsn or "
+            raise core_expected.OperationalError("money_check needs exactly one funding source: --money-history-dsn or "
                                                  "--funding-file")
         if args.money_history_dsn:
             funding = lambda: core_expected.funding_from_history(args.money_history_dsn, args.psql)

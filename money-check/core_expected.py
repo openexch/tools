@@ -103,7 +103,7 @@ def cut_file(cut, what, entry, artifact_root):
 def cut_programs(cut_path, artifact_root=None, java=("java", *JVM_FLAGS)):
     """(CoreDump argv, CoreProbe argv) from the release cut manifest; anything missing refuses (exit 1)."""
     if not cut_path:
-        raise OperationalError("--store core needs --cut MANIFEST: CoreDump and the order snapshot reader run from the "
+        raise OperationalError("money_check needs --cut MANIFEST: CoreDump and the order snapshot reader run from the "
                                "release cut's jars, never from a default path")
     try:
         with open(cut_path) as fh:
@@ -125,7 +125,7 @@ def cut_programs(cut_path, artifact_root=None, java=("java", *JVM_FLAGS)):
 def read_key(path, what):
     """One credential file (keyId:CLASS:secretHex), readable by its owner only."""
     if not path:
-        raise OperationalError(f"--store core needs {what}")
+        raise OperationalError(f"money_check needs {what}")
     try:
         st = os.stat(path)
         with open(path) as fh:

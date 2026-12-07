@@ -4,12 +4,12 @@ Read-only money invariant checker of the Open Exchange core. `money_check.py` re
 order snapshot and the money history, judges the invariants below and exits non-zero when one breaks or cannot be
 judged. It runs read-only snapshot commands and SELECTs; it never writes.
 
-The source is never defaulted: `--store core` is required (it is the only store) and exactly one funding source
-(`--money-history-dsn` or `--funding-file`) must be named; a command line without them is refused.
+There is one ledger source, the core, and no flag that chooses one. Exactly one funding source
+(`--money-history-dsn` or `--funding-file`) must be named; a command line without one is refused.
 
 Python 3, standard library only.
 
-## The core expected side (`--store core`)
+## The core expected side
 
 Both sides come from the core, each read by its own process started from the release cut's bytes (re-hashed against the
 cut manifest; `--artifact-root DIR` names the directory the jars were copied to, their names and digests stay the cut's):
@@ -38,7 +38,7 @@ This compares the core with itself and with the tool's own recomputation; it is 
 at a quiesce point. The output says so.
 
 ```bash
-python3 money_check.py --store core --cut /abs/cut-manifest.json --artifact-root /opt/oe/tools \
+python3 money_check.py --cut /abs/cut-manifest.json --artifact-root /opt/oe/tools \
     --core-addresses 10.0.0.1,10.0.0.2,10.0.0.3 --core-port-base 9300 --local-host 10.0.0.9 \
     --driver-mode external --aeron-dir /dev/shm/aeron \
     --tool-key-file ~/.oe/tool.key --admin-key-file ~/.oe/admin.key \
@@ -60,12 +60,12 @@ under an earlier mark), or totals exist while the mark is 0. The login of `--mon
 file written from such a history must include the totals in its sums and may carry the mark as `"pruned"`
 (`{"through_seq", "movements", "totals_unknown_through"}`).
 
-Required with `--store core`: `--cut`, `--core-addresses`, `--core-port-base`, `--local-host`, `--driver-mode` (`embedded`,
+Required: `--cut`, `--core-addresses`, `--core-port-base`, `--local-host`, `--driver-mode` (`embedded`,
 or `external` with `--aeron-dir`; the two reads get `COREDUMP_DRIVER_MODE` and `CORE_PROBE_DRIVER_MODE`), the two key
 files (`keyId:CLASS:secretHex`, mode 600: a key file readable by others is refused), exactly one funding source, and
 `--core-metrics` (every member's `/metrics`).
 Optional: `--core-port-stride` (100), `--core-timeout` (40 s per read), `--java` and `--jvm-opt` (default: the three
-`--add-opens` options Aeron needs on Java 21), `--psql`. A missing `--store`, any other store, or an unknown flag is a usage error, exit 64.
+`--add-opens` options Aeron needs on Java 21), `--psql`. An unknown or abbreviated flag is a usage error, exit 64 (this includes `--store` and the flags of the retired Redis and OMS stack).
 
 Exit codes in this mode: `0` green (status `OK`: every check was judged and passed), `2` an invariant was violated
 (`VIOLATED`), `3` UNSTABLE through every attempt, `4` INDETERMINATE (nothing violated, and at least one check could not
