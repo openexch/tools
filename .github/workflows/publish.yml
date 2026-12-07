@@ -2,11 +2,11 @@
 # The package layout, manifest.json and checks are the ones cluster-tools and gateway publish with (.github/scripts/
 # package.py), so the console installs it the same way: it picks the file of its own architecture.
 #
-#   GHCR edge (workflow_dispatch ONLY): ghcr.io/openexch/tools-package:<full sha>, one OCI artifact holding
-#      market-sim-linux-amd64, market-sim-linux-arm64 and manifest.json. A merge is never a deploy: dispatching this
-#      workflow is the deliberate act that makes a main commit deployable on the edge channel. Input `ref` (default main)
-#      resolves to a full sha that must be on main's history; `dry_run` builds, tests and packages both architectures
-#      into a local OCI layout and pushes nothing.
+#   GHCR edge (push to main, workflow_dispatch): ghcr.io/openexch/tools-package:<full sha>, one OCI artifact holding
+#      market-sim-linux-amd64, market-sim-linux-arm64 and manifest.json. Every main commit is published; publishing is
+#      not deploying: the console deploys, and its edge channel takes the newest build. A dispatch re-runs a main commit
+#      (input `ref`, default main, resolves to a full sha that must be on main's history; a sha already published is
+#      only verified); `dry_run` builds, tests and packages both architectures into a local OCI layout and pushes nothing.
 #   Release (vX.Y.Z tag): the same package on GHCR under the tag's sha, and a GitHub Release with every file,
 #      SHA256SUMS and manifest.json uploaded last.
 #
@@ -18,6 +18,7 @@ name: publish
 
 on:
   push:
+    branches: [main]
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -69,10 +70,15 @@ jobs:
           PUSH_GHCR=false; RELEASE=false; TAG=""; VERSION=""
           case "$EVENT" in
             push)
-              # A release. A tag that is not vX.Y.Z is refused by the manifest step (package.py).
-              [[ "${GITHUB_REF}" == refs/tags/* ]] || refuse "a push publishes only a v* tag, not ${GITHUB_REF}"
-              SHA="${GITHUB_SHA}"; REF="${GITHUB_REF}"
-              TAG="${GITHUB_REF#refs/tags/}"; VERSION="${TAG#v}"; CHANNEL=release; PUSH_GHCR=true; RELEASE=true
+              SHA="${GITHUB_SHA}"; REF="${GITHUB_REF}"; PUSH_GHCR=true
+              if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+                # A release. A tag that is not vX.Y.Z is refused by the manifest step (package.py).
+                TAG="${GITHUB_REF#refs/tags/}"; VERSION="${TAG#v}"; CHANNEL=release; RELEASE=true
+              elif [ "${GITHUB_REF}" = refs/heads/main ]; then
+                CHANNEL=edge # the edge package of this main commit
+              else
+                refuse "a push publishes main or a v* tag, not ${GITHUB_REF}"
+              fi
               ;;
             workflow_dispatch)
               [[ "${INPUT_REF}" =~ ^[A-Za-z0-9._/-]+$ ]] || refuse "ref '${INPUT_REF}' is not a branch, tag or sha name"
