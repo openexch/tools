@@ -319,7 +319,9 @@ class EngineDriverManifestTest(unittest.TestCase):
             core_contracts.check_engine_driver_skip(embedded, ok, '1')
         # the constructor reads it from the harness environment before touching the box
         m2 = ext_manifest(self.dir); path = Path(self.dir) / 'm.json'; path.write_text(json.dumps(m2))
-        with mock.patch.dict(os.environ, {'ENGINE_DRIVER_SKIP': '1'}), self.assertRaisesRegex(Violation, 'ENGINE_DRIVER_SKIP'):
+        # the CPU count is pinned like the other manifest tests (cpu_count=24): the host's own may be smaller
+        with mock.patch.dict(os.environ, {'ENGINE_DRIVER_SKIP': '1'}), mock.patch('os.cpu_count', return_value=24), \
+                self.assertRaisesRegex(Violation, 'ENGINE_DRIVER_SKIP'):
             import core_fixture
             core_fixture.CoreFixture(path)
         self.assertFalse(Path(m2['state_root']).exists())

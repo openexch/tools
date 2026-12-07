@@ -768,7 +768,8 @@ class RunnerGatewayDispatchTest(unittest.TestCase):
             for name in ['gateway-kill-restart', 'gateway-session-timeout', 'fill-visibility-core', 'tick-live-path']:
                 out = Path(d) / ('out-' + name)
                 with mock.patch('sys.argv', ['runner', '--manifest', str(path), '--scenario', name, '--output', str(out)]), \
-                        mock.patch('builtins.print'), mock.patch('core_fixture.CoreFixture') as fixture:
+                        mock.patch('builtins.print'), mock.patch('core_fixture.CoreFixture') as fixture, \
+                        mock.patch('os.cpu_count', return_value=24):     # pinned like the other manifest tests
                     self.assertEqual(runner.main(), 2)
                 fixture.assert_not_called()
                 result = json.loads((out / 'result.json').read_text())
