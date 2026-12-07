@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    # No CI on a draft: every job below has a condition that is false for a
+    # draft pull request, so a draft's run shows each job as SKIPPED (never
+    # SUCCESS). Marking it ready (ready_for_review) runs CI, and so does every
+    # later push while it is ready.
+    types: [opened, synchronize, reopened, ready_for_review]
+
+# Pull request runs supersede each other; push runs on main never cancel.
+concurrency:
+  group: >-
+    ci-${{ github.workflow }}-${{
+      github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  # market-sim and obs-sampler: vet, build and the unit tests of each Go module.
+  go:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: market-sim/go.mod
+          cache-dependency-path: market-sim/go.sum
+      - name: market-sim
+        working-directory: market-sim
+        run: |
+          go vet ./...
+          go build -o market-sim .
+          go test ./...
+      - name: obs-sampler
+        working-directory: obs-sampler
+        run: |
+          go vet ./...
+          go build -o obs-sampler .
+          go test ./...
+
+  # money-check and runtime-e2e: standard library only, no Docker. The cases
+  # that need a real PostgreSQL, a core jar or another tree skip themselves.
+  python:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Compile
+        run: python3 -m compileall -q money-check runtime-e2e
+      - name: money-check
+        working-directory: money-check
+        run: python3 -m unittest test_money_check
+      - name: runtime-e2e
+        run: python3 -m unittest discover -s runtime-e2e -p 'test_*.py'
+
+  # tb-bench: package the jar with the runner's Java 21 (no tests in the module).
+  tb-bench:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Package
+        run: JAVA_HOME="$JAVA_HOME_21_X64" mvn -B -ntp -f tb-bench/pom.xml package
