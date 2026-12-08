@@ -97,7 +97,7 @@ type HealthOpts struct {
 	BridgeHealthURL string // settlement bridge health endpoint ("" = check disabled)
 }
 
-// edgeLagTracker measures the edge relay's ADDED latency by same-clock
+// edgeLagTracker measures the public path's ADDED latency by same-clock
 // diffing: the local and edge feed clients both see every BOOK_DELTA of the
 // watched market, identified by its unique v4 bookVersion, and both run on
 // this process's clock. Replayed deltas (subscribe/refresh re-sends after a
@@ -157,7 +157,7 @@ func (t *edgeLagTracker) recordEdge(v int64) {
 	t.samples++
 }
 
-// LagMs returns the smoothed relay-added latency, or -1 before any sample.
+// LagMs returns the smoothed latency added by the public path, or -1 before any sample.
 func (t *edgeLagTracker) LagMs() float64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -520,7 +520,7 @@ func run(ctx context.Context, cfg *Config, client *oms.Client, source, binanceUR
 
 		// Watch the PUBLIC viewer path with its own feed client,
 		// subscribed to the first market only: one edge connection suffices
-		// to prove publisher->DO->viewer freshness.
+		// to prove freshness on the public market host's feed.
 		var edgeFeed *feed.Client
 		if hOpts.EdgeWSURL != "" {
 			edgeFeed = feed.NewClient(hOpts.EdgeWSURL, []int{cfg.Markets[0].ID})
