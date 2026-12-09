@@ -260,7 +260,6 @@ class FaultAndMetricsTest(unittest.TestCase):
 
 import core_fixture
 import core_scenarios
-import fixture as fixture_module
 
 
 def slot_manifest(directory, driver='external'):
@@ -760,7 +759,7 @@ class FaultTargetWaitTest(unittest.TestCase):
             self.polls += 1
             return {'status': 200 if self.polls >= 2 else 503, 'body': ''}
         self.f.http = http
-        self.sleep = mock.patch.object(fixture_module.time, 'sleep', lambda s: None); self.sleep.start()
+        self.sleep = mock.patch.object(core_fixture.time, 'sleep', lambda s: None); self.sleep.start()
 
     def tearDown(self):
         self.sleep.stop(); self.temp.cleanup()
@@ -1699,8 +1698,8 @@ class EngineExternalProfileTest(LifecycleBase):
 class FaultTargetsV4Test(LifecycleBase):
     def test_stopped_wiped_and_replaced_roles_do_not_abort_other_waits(self):
         f = self.fx()
-        f.wait_http = types.MethodType(fixture_module.Fixture.wait_http, f)
-        with mock.patch.object(fixture_module.time, 'sleep', lambda s: None):
+        f.wait_http = types.MethodType(core_fixture.CoreFixture.wait_http, f)
+        with mock.patch.object(core_fixture.time, 'sleep', lambda s: None):
             self.docker.polite.update(fwd0=(0, 0.1)); f.stop('fwd0')
             f.stop('me0'); f.wipe_engine('me0')
             self.assertEqual(f.wait_http('fwd1', 9700, '/ready')['status'], 200)

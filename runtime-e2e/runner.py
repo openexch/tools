@@ -19,9 +19,7 @@ import time
 import traceback
 
 import activation
-from contracts import Inconclusive, Violation, check_result, validate_manifest
-from fixture import Fixture
-from scenarios import critical_path_smoke
+from contracts import Inconclusive, Violation, check_result
 
 
 HOLD_SETTING = 'RUNNER_HOLD_AFTER_S'
@@ -79,12 +77,8 @@ def main():
             if result['status'] == 'PASS': check_result(result)
             raise _Decided()
         manifest = json.loads(args.manifest.read_text())
-        core_topology = manifest.get('schema_version') == 2
-        if core_topology:
-            from core_contracts import validate_core_manifest
-            validate_core_manifest(manifest, args.manifest)
-        else:
-            validate_manifest(manifest, args.manifest)
+        from core_contracts import validate_core_manifest
+        validate_core_manifest(manifest, args.manifest)
         result['manifest_sha256'] = hashlib.sha256(args.manifest.read_bytes()).hexdigest()
         (args.output / 'manifest.json').write_bytes(args.manifest.read_bytes())
         result['harness_sources'] = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
@@ -108,8 +102,8 @@ def main():
         market = md_drills.is_scenario(args.scenario)
         red = red_proofs.is_scenario(args.scenario)
         observed = observation_drill.is_scenario(args.scenario)
-        if core_topology != (args.scenario.startswith('core-') or gateway or projection or critical):
-            raise Inconclusive('core-*, gateway and projection scenarios need a schema v2 core manifest and only they accept one')
+        if not (args.scenario.startswith('core-') or gateway or projection or critical):
+            raise Inconclusive('scenario is not implemented and cannot pass: ' + args.scenario)
         if args.scenario.startswith('core-boots-'):
             from core_scenarios import consecutive_boots
             count = int(args.scenario.rsplit('-', 1)[1])
@@ -176,54 +170,6 @@ def main():
         elif args.scenario.startswith(activation.PREFIX):
             # the activation cases at the current wire; each scenario owns and closes its fixture (members booted one by one)
             result.update(activation.scenario(args.manifest, args.scenario, args.output))
-        elif args.scenario == 'harness-negative-controls':
-            from negative_controls import run
-            result.update(run(args.output, manifest, args.manifest))
-        elif args.scenario == 'baseline-fault-reproduction':
-            from aggregate import baseline_fault_reproduction
-            result.update(baseline_fault_reproduction(manifest, args.manifest, args.output))
-        elif args.scenario == 'readiness-lag-election-idle':
-            from aggregate import readiness_lag_election_idle
-            result.update(readiness_lag_election_idle(manifest, args.manifest, args.output))
-        elif args.scenario in {'critical-path-smoke', 'false-ready', 'false-ready-ae', 'pruner-exception', 'offline-purge-rejoin',
-                              'benchmark-preflight', 'benchmark-normal', 'benchmark-n-minus-one', 'readiness-me', 'readiness-ae',
-                              'log-channel-me', 'log-channel-ae', 'journal-oms-restart', 'oms-recovery-admission', 'oms-durable-request-id', 'execution-projector-replay-crash', 'oms-hold-release-authority'}:
-            fixture = Fixture(args.manifest)
-            result['state_root'] = str(fixture.root)
-            fixture.start()
-            if args.scenario == 'critical-path-smoke':
-                result.update(critical_path_smoke(fixture))
-            elif args.scenario == 'oms-hold-release-authority':
-                from acceptance import oms_hold_release_authority
-                result.update(oms_hold_release_authority(fixture))
-            elif args.scenario == 'execution-projector-replay-crash':
-                from acceptance import execution_projector_replay_crash
-                result.update(execution_projector_replay_crash(fixture))
-            elif args.scenario == 'oms-durable-request-id':
-                from acceptance import oms_durable_request_id
-                result.update(oms_durable_request_id(fixture))
-            elif args.scenario == 'oms-recovery-admission':
-                from acceptance import oms_recovery_admission
-                result.update(oms_recovery_admission(fixture))
-            elif args.scenario == 'journal-oms-restart':
-                from journal_cutover import journal_oms_restart
-                result.update(journal_oms_restart(fixture))
-            elif args.scenario.startswith('log-channel-'):
-                from log_channel_fault import log_channel_lag
-                result.update(log_channel_lag(fixture, args.scenario[-2:]))
-            elif args.scenario.startswith('readiness-'):
-                from readiness import readiness_scenario
-                result.update(readiness_scenario(fixture, args.scenario[-2:]))
-            elif args.scenario.startswith('benchmark-'):
-                from benchmark import benchmark
-                result.update(benchmark(fixture, 'n_minus_one' if args.scenario == 'benchmark-n-minus-one' else 'normal',
-                                        preflight=args.scenario == 'benchmark-preflight'))
-            else:
-                from faults import false_ready, pruner_exception, offline_purge
-                if args.scenario == 'pruner-exception': critical_path_smoke(fixture)
-                result.update({'false-ready': false_ready, 'false-ready-ae': lambda f: false_ready(f, 'ae'),
-                               'pruner-exception': pruner_exception,
-                               'offline-purge-rejoin': offline_purge}[args.scenario](fixture))
         else:
             raise Inconclusive('scenario is not implemented and cannot pass: ' + args.scenario)
         if result['status'] == 'PASS': check_result(result)
@@ -244,12 +190,7 @@ def main():
             except Exception as error:
                 result['hold'] = {'error': str(error)[:300]}
         if fixture:
-            fault_name = {'false-ready': 'false-ready.json', 'false-ready-ae': 'false-ready-ae.json',
-                          'log-channel-me': 'log-channel-me.json', 'log-channel-ae': 'log-channel-ae.json',
-                          'readiness-me': 'readiness-me.json', 'readiness-ae': 'readiness-ae.json',
-                          'pruner-exception': 'pruner-exception.json', 'journal-oms-restart': 'journal-oms-restart.json', 'oms-recovery-admission': 'oms-recovery-admission.json', 'oms-durable-request-id': 'oms-durable-request-id.json', 'execution-projector-replay-crash': 'execution-projector-replay-crash.json', 'oms-hold-release-authority': 'oms-hold-release-authority.json',
-                          'offline-purge-rejoin': 'offline-purge.json', 'core-boot': 'core-boot.json',
-                          'core-smoke': 'core-smoke.json'}.get(args.scenario)
+            fault_name = {'core-boot': 'core-boot.json', 'core-smoke': 'core-smoke.json'}.get(args.scenario)
             if fault_name and (fixture.root / fault_name).is_file():
                 witness = json.loads((fixture.root / fault_name).read_text())
                 (args.output / fault_name).write_text(json.dumps(witness, indent=2) + '\n')

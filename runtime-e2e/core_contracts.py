@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Manifest schema v2: the core topology.
 
-The legacy schema v1 (OMS order entry, PostgreSQL order truth) stays in contracts.py for the frozen
-v0.5 scenarios. v2 is the OMS + ledger core: ME x3, AE x3, two forwarder slots, two bridge slots, the
+The only manifest schema the harness accepts: ME x3, AE x3, two forwarder slots, two bridge slots, the
 money projector, the shadow replica slot and the probe. A slot a manifest leaves empty declares ``null`` and is skipped,
 never faked; the replica slot runs the core jar as ``CORE_ROLE=replica`` on the replica kinds (``REPLICA_KINDS``).
 """
