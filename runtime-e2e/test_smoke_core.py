@@ -91,11 +91,13 @@ class MarketDataContractTest(unittest.TestCase):
         with self.assertRaisesRegex(Violation, 'needs the gateway roles'):
             core_contracts.marketdata_manifest(m)
 
-    def test_the_me_key_table_holds_a_gateway_key_only_for_a_market_data_manifest(self):
+    def test_the_me_key_table_holds_the_md0_key_only_for_a_market_data_manifest(self):
         with_md, without = KeyRing(gateway=True, marketdata=True), KeyRing(gateway=True)
-        self.assertIn(':GATEWAY:', with_md.table('me'))
-        self.assertNotIn(':GATEWAY:', without.table('me'))
+        self.assertIn(';131:GATEWAY:', ';' + with_md.table('me'))
+        self.assertNotIn(';131:GATEWAY:', ';' + without.table('me'))
         self.assertTrue(with_md.credential('md0', 'me').startswith('131:GATEWAY:'))
+        # every ME table holds the probe's journal reader key; md0 reads the journal archive only where it runs
+        self.assertEqual((with_md.journal_reader_key_ids(), without.journal_reader_key_ids()), ('113,131', '113'))
 
     def test_the_kinds(self):
         import mk_manifests

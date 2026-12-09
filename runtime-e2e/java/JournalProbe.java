@@ -28,8 +28,9 @@ import java.util.List;
  * dump      archive=host:port local=ip control_stream=4010 stream=4001 replay_port=19820 source=me0
  * open-legs ingress=0=h:p,1=h:p,2=h:p local=ip     (OpenOrdersSnapshot 27 via the ME cluster)
  * </pre>
- * Optional ME_AUTH_CREDENTIAL (keyId:CLASS:secretHex) is presented on the ME session once the ME
- * authenticator exists; without it the session presents nothing, as today's ME expects.
+ * ME_AUTH_CREDENTIAL (keyId:CLASS:secretHex): {@code dump} requires a GATEWAY key that the members name in
+ * SETTLEMENT_JOURNAL_READER_KEY_IDS and presents it in the journal archive's connect request (the archive rejects
+ * any other session); {@code open-legs} presents an optional FORWARDER or ADMIN key on the ME cluster session.
  * Exit codes: 0 complete; 3 deadline; 64 usage. Output: JSON lines on stdout.
  */
 public final class JournalProbe {
@@ -82,7 +83,12 @@ public final class JournalProbe {
         final int stream = Integer.parseInt(need(args, "stream"));
         final String source = need(args, "source");
         final HexFormat hex = HexFormat.of();
+        final byte[] credentials = meCredentials("GATEWAY");
+        if (credentials == null) {
+            throw new IllegalArgumentException("dump requires ME_AUTH_CREDENTIAL, a GATEWAY journal reader key");
+        }
         try (AeronArchive archive = AeronArchive.connect(new AeronArchive.Context()
+                .credentialsSupplier(supplier(credentials))
                 .aeronDirectoryName(driver.aeronDirectoryName())
                 .controlRequestChannel("aeron:udp?endpoint=" + need(args, "archive"))
                 .controlRequestStreamId(Integer.parseInt(need(args, "control_stream")))
@@ -137,20 +143,33 @@ public final class JournalProbe {
         return 0;
     }
 
-    private static byte[] meCredentials() {
+    /** ME_AUTH_CREDENTIAL as v1 credential bytes, or null when unset; a class outside {@code allowed} is refused. */
+    private static byte[] meCredentials(final String... allowed) {
         final String spec = System.getenv("ME_AUTH_CREDENTIAL");
         if (spec == null || spec.isBlank()) {
             return null;
         }
         final String[] p = spec.trim().split(":");
+        if (p.length != 3 || !java.util.Arrays.asList(allowed).contains(p[1].toUpperCase())) {
+            throw new IllegalArgumentException("ME credential must be keyId:CLASS:secretHex with CLASS one of "
+                    + String.join(", ", allowed));
+        }
         final int cls = switch (p[1].toUpperCase()) {
+            case "GATEWAY" -> 1;
             case "FORWARDER" -> 2;
             case "ADMIN" -> 4;
-            default -> throw new IllegalArgumentException("ME credential class must be FORWARDER or ADMIN");
+            default -> throw new IllegalArgumentException("ME credential class must be GATEWAY, FORWARDER or ADMIN");
         };
         final byte[] secret = HexFormat.of().parseHex(p[2]);
         return ByteBuffer.allocate(6 + secret.length).order(ByteOrder.LITTLE_ENDIAN)
                 .put((byte) 1).put((byte) cls).putInt(Integer.parseInt(p[0])).put(secret).array();
+    }
+
+    private static io.aeron.security.CredentialsSupplier supplier(final byte[] credentials) {
+        return new io.aeron.security.CredentialsSupplier() {
+            public byte[] encodedCredentials() { return credentials.clone(); }
+            public byte[] onChallenge(final byte[] challenge) { return new byte[0]; }
+        };
     }
 
     private static int openLegs(final MediaDriver driver, final java.util.Map<String, String> args) {
@@ -171,16 +190,13 @@ public final class JournalProbe {
             }
             if (decoder.isLast() == 1) last[0] = true;
         };
-        final byte[] credentials = meCredentials();
+        final byte[] credentials = meCredentials("FORWARDER", "ADMIN");
         final AeronCluster.Context context = new AeronCluster.Context()
                 .aeronDirectoryName(driver.aeronDirectoryName()).ingressEndpoints(need(args, "ingress"))
                 .ingressChannel("aeron:udp?term-length=1m").egressChannel("aeron:udp?endpoint=" + need(args, "local") + ":0")
                 .egressListener(listener);
         if (credentials != null) {
-            context.credentialsSupplier(new io.aeron.security.CredentialsSupplier() {
-                public byte[] encodedCredentials() { return credentials.clone(); }
-                public byte[] onChallenge(final byte[] challenge) { return new byte[0]; }
-            });
+            context.credentialsSupplier(supplier(credentials));
         }
         try (AeronCluster cluster = AeronCluster.connect(context)) {
             final UnsafeBuffer buffer = new UnsafeBuffer(new byte[64]);

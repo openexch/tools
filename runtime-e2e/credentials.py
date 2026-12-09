@@ -5,14 +5,16 @@ Every run mints fresh 32-byte secrets. Both tables use the v1 key spec of the cl
 authenticator: ``keyId:CLASS:secretHex::users=*`` entries joined by ``;``. The users
 field is mandatory and ``users=*`` is the only any-user form (a key with no users field fails the load);
 every fixture principal is any-user. Clients receive one ``keyId:CLASS:secretHex`` credential (unchanged).
-The ME table holds classes FORWARDER and ADMIN, and GATEWAY for the market-data slot. The replica's REPLICA key (SessionClass.REPLICA, 7 since money-schema
+The ME table holds classes FORWARDER and ADMIN, one REPLICA key per member (the member's own ME_AUTH_CREDENTIAL, presented
+to its peers' archives) and GATEWAY keys for the ME journal archive's readers: the probe's journal reader and the
+market-data slot (SETTLEMENT_JOURNAL_READER_KEY_IDS names exactly these). The replica's REPLICA key (SessionClass.REPLICA, 7 since money-schema
 v7) is minted only for a manifest that runs the replica, so a table never names a class an older core cannot load. Evidence carries key ids and classes
 only; ``secrets()`` is what the fixture redacts from every retained log.
 """
 import secrets
 
 AE_CLASSES = {'GATEWAY', 'FORWARDER', 'BRIDGE', 'ADMIN', 'TOOL', 'TREASURY', 'REPLICA'}
-ME_CLASSES = {'FORWARDER', 'ADMIN', 'GATEWAY'}
+ME_CLASSES = {'FORWARDER', 'ADMIN', 'GATEWAY', 'REPLICA'}
 
 # (principal, cluster, class, keyId). keyIds are fixed per principal so evidence is comparable across
 # runs; only the secrets change. shadow0 (the replica) gets its key only when the manifest runs it (REPLICA_PRINCIPAL).
@@ -22,6 +24,10 @@ PRINCIPALS = [
     ('fwd0', 'ae', 'FORWARDER', 21), ('fwd1', 'ae', 'FORWARDER', 22),
     ('bridge0', 'ae', 'BRIDGE', 31), ('bridge1', 'ae', 'BRIDGE', 32),
     ('fwd0', 'me', 'FORWARDER', 121), ('fwd1', 'me', 'FORWARDER', 122), ('probe-admin', 'me', 'ADMIN', 112),
+    # the JournalProbe dump's reader key on the ME journal archive (a GATEWAY key named in SETTLEMENT_JOURNAL_READER_KEY_IDS)
+    ('probe-journal', 'me', 'GATEWAY', 113),
+    # each ME member's own REPLICA key: its ME_AUTH_CREDENTIAL, presented to its peers' member archives
+    ('me0', 'me', 'REPLICA', 141), ('me1', 'me', 'REPLICA', 142), ('me2', 'me', 'REPLICA', 143),
 ]
 REPLICA_PRINCIPAL = ('shadow0', 'ae', 'REPLICA', 41)
 RESERVED = {'shadow0': 'this manifest runs no replica (slot_artifacts.shadow0 null): no REPLICA key is minted'}
@@ -39,6 +45,8 @@ PROJECTION_PRINCIPALS = [('pj0', 'ae', 'GATEWAY', 57), ('pj1', 'ae', 'GATEWAY', 
 # The market-data slot (minted only for a manifest that runs it): one GATEWAY key on the ME, the class the ME admits for
 # market data (egress only, no ingress but the keepalive)
 MARKETDATA_PRINCIPALS = [('md0', 'me', 'GATEWAY', 131)]
+# The principals whose GATEWAY key may read the ME journal archive (SETTLEMENT_JOURNAL_READER_KEY_IDS), when minted
+JOURNAL_READERS = ('probe-journal', 'md0')
 # A user API key of the gateway's api-key auth mode (GATEWAY_API_KEYS_FILE, one ``key:userId`` per line): 32 random
 # bytes as 64 hex characters (the gateway's floor is 16 characters)
 API_KEY_BYTES = 32
@@ -73,6 +81,13 @@ class KeyRing:
     def credential(self, principal, cluster):
         key_id, cls, secret = self.keys[(principal, cluster)]
         return f'{key_id}:{cls}:{secret}'
+
+    def journal_reader_key_ids(self):
+        """SETTLEMENT_JOURNAL_READER_KEY_IDS: the ME GATEWAY key ids of the minted JOURNAL_READERS, comma-joined, sorted."""
+        ids = sorted(self.keys[(p, 'me')][0] for p in JOURNAL_READERS if (p, 'me') in self.keys)
+        if any(self.keys[(p, 'me')][1] != 'GATEWAY' for p in JOURNAL_READERS if (p, 'me') in self.keys):
+            raise ValueError('a journal reader key must be of class GATEWAY')
+        return ','.join(str(i) for i in ids)
 
     def secrets(self):
         return {secret for _, _, secret in self.keys.values()} | set(getattr(self, 'user_keys', {}).values())
