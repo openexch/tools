@@ -96,8 +96,9 @@ class MarketDataContractTest(unittest.TestCase):
         self.assertIn(';131:GATEWAY:', ';' + with_md.table('me'))
         self.assertNotIn(';131:GATEWAY:', ';' + without.table('me'))
         self.assertTrue(with_md.credential('md0', 'me').startswith('131:GATEWAY:'))
-        # every ME table holds the probe's journal reader key; md0 reads the journal archive only where it runs
-        self.assertEqual((with_md.journal_reader_key_ids(), without.journal_reader_key_ids()), ('113,131', '113'))
+        # every ME table holds the probe's and the bridges' journal reader keys; md0 reads the journal archive only where
+        # it runs
+        self.assertEqual((with_md.journal_reader_key_ids(), without.journal_reader_key_ids()), ('113,131,151,152', '113,151,152'))
 
     def test_the_kinds(self):
         import mk_manifests

@@ -6,8 +6,8 @@ authenticator: ``keyId:CLASS:secretHex::users=*`` entries joined by ``;``. The u
 field is mandatory and ``users=*`` is the only any-user form (a key with no users field fails the load);
 every fixture principal is any-user. Clients receive one ``keyId:CLASS:secretHex`` credential (unchanged).
 The ME table holds classes FORWARDER and ADMIN, one REPLICA key per member (the member's own ME_AUTH_CREDENTIAL, presented
-to its peers' archives) and GATEWAY keys for the ME journal archive's readers: the probe's journal reader and the
-market-data slot (SETTLEMENT_JOURNAL_READER_KEY_IDS names exactly these). The replica's REPLICA key (SessionClass.REPLICA, 7 since money-schema
+to its peers' archives) and GATEWAY keys for the ME journal archive's readers: the probe's journal reader, each bridge
+(ME_JOURNAL_READER_CREDENTIAL) and the market-data slot (SETTLEMENT_JOURNAL_READER_KEY_IDS names exactly these). The replica's REPLICA key (SessionClass.REPLICA, 7 since money-schema
 v7) is minted only for a manifest that runs the replica, so a table never names a class an older core cannot load. Evidence carries key ids and classes
 only; ``secrets()`` is what the fixture redacts from every retained log.
 """
@@ -26,6 +26,8 @@ PRINCIPALS = [
     ('fwd0', 'me', 'FORWARDER', 121), ('fwd1', 'me', 'FORWARDER', 122), ('probe-admin', 'me', 'ADMIN', 112),
     # the JournalProbe dump's reader key on the ME journal archive (a GATEWAY key named in SETTLEMENT_JOURNAL_READER_KEY_IDS)
     ('probe-journal', 'me', 'GATEWAY', 113),
+    # each bridge's reader key on the ME journal archive: ct-bridge's ME_JOURNAL_READER_CREDENTIAL (keyId:GATEWAY:secretHex)
+    ('bridge0', 'me', 'GATEWAY', 151), ('bridge1', 'me', 'GATEWAY', 152),
     # each ME member's own REPLICA key: its ME_AUTH_CREDENTIAL, presented to its peers' member archives
     ('me0', 'me', 'REPLICA', 141), ('me1', 'me', 'REPLICA', 142), ('me2', 'me', 'REPLICA', 143),
 ]
@@ -46,7 +48,7 @@ PROJECTION_PRINCIPALS = [('pj0', 'ae', 'GATEWAY', 57), ('pj1', 'ae', 'GATEWAY', 
 # market data (egress only, no ingress but the keepalive)
 MARKETDATA_PRINCIPALS = [('md0', 'me', 'GATEWAY', 131)]
 # The principals whose GATEWAY key may read the ME journal archive (SETTLEMENT_JOURNAL_READER_KEY_IDS), when minted
-JOURNAL_READERS = ('probe-journal', 'md0')
+JOURNAL_READERS = ('probe-journal', 'bridge0', 'bridge1', 'md0')
 # A user API key of the gateway's api-key auth mode (GATEWAY_API_KEYS_FILE, one ``key:userId`` per line): 32 random
 # bytes as 64 hex characters (the gateway's floor is 16 characters)
 API_KEY_BYTES = 32

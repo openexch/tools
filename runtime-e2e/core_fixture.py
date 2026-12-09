@@ -1663,6 +1663,8 @@ except Exception as e:print(json.dumps({'status':0,'error':str(e)}))
                'BRIDGE_CORE_CLUSTER_ADDRESSES': ','.join(nodes[f'ae{i}'] for i in range(3)),
                'BRIDGE_CORE_PORT_BASE': str(ports['ae_base']), 'CLUSTER_PORT_STRIDE': str(ports['stride']),
                'BRIDGE_CORE_EGRESS_ENDPOINT': nodes[slot] + ':19394', 'CORE_AUTH_CREDENTIAL': self.keys.credential(slot, 'ae'),
+               # the ME journal archive admits only the GATEWAY keys the members name in SETTLEMENT_JOURNAL_READER_KEY_IDS
+               'ME_JOURNAL_READER_CREDENTIAL': self.keys.credential(slot, 'me'),
                'BRIDGE_INSTANCE_ID': instance, 'BRIDGE_HTTP_BIND': f'{nodes[slot]}:{ports["bridge_http"]}'}
         if mode == 'external':
             env['AERON_DIR'] = '/dev/shm/aeron-' + slot

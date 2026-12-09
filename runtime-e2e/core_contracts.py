@@ -325,6 +325,8 @@ PROCESS_ENV = {
     'BRIDGE_REPLAY_STREAM', 'BRIDGE_JOURNAL_MTU', 'BRIDGE_LOCAL_HOST', 'BRIDGE_DRIVER_MODE', 'BRIDGE_DRIVER_DIR',
     'BRIDGE_DRIVER_TIMEOUT_MS', 'BRIDGE_CORE_CLUSTER_ADDRESSES', 'BRIDGE_CORE_PORT_BASE', 'BRIDGE_CORE_EGRESS_ENDPOINT',
     'BRIDGE_INSTANCE_ID', 'BRIDGE_HTTP_BIND',
+    # ct-bridge's ME journal archive reader credential (keyId:GATEWAY:secretHex, required, no default)
+    'ME_JOURNAL_READER_CREDENTIAL',
     # the staged aeronmd: deleted on start and shutdown so a restart never attaches to a dead driver
     'AERON_DIR_DELETE_ON_START', 'AERON_DIR_DELETE_ON_SHUTDOWN', 'LD_LIBRARY_PATH',
     'CORE_ADDRESSES', 'CORE_PORT_BASE', 'CORE_LOCAL_HOST',
