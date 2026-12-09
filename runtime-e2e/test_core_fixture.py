@@ -180,7 +180,7 @@ class CredentialsTest(unittest.TestCase):
         ring = KeyRing()
         ae = ring.table('ae').split(';')
         self.assertEqual({e.split(':')[1] for e in ae}, {'GATEWAY', 'ADMIN', 'TOOL', 'FORWARDER', 'BRIDGE'})
-        self.assertEqual({e.split(':')[1] for e in ring.table('me').split(';')}, {'FORWARDER', 'ADMIN'})
+        self.assertEqual({e.split(':')[1] for e in ring.table('me').split(';')}, {'FORWARDER', 'ADMIN', 'GATEWAY', 'REPLICA'})
         self.assertTrue(all(len(e.split(':')[2]) == 64 for e in ae))
         # Every key carries the explicit any-user scope; a missing users field fails the load
         self.assertTrue(all(e.endswith('::users=*') for e in ae + ring.table('me').split(';')))
@@ -191,6 +191,24 @@ class CredentialsTest(unittest.TestCase):
             self.assertNotIn(secret, evidence)
         self.assertIn('shadow0', ring.evidence()['reserved'])
         self.assertNotEqual(KeyRing().secrets(), ring.secrets())
+
+    def test_me_members_and_journal_readers_get_their_own_keys(self):
+        ring = KeyRing()
+        table = ring.table('me').split(';')
+        for i, key_id in enumerate((141, 142, 143)):
+            credential = ring.credential(f'me{i}', 'me')
+            self.assertTrue(credential.startswith(f'{key_id}:REPLICA:'))
+            self.assertIn(credential + '::users=*', table)
+        self.assertEqual(len({ring.credential(f'me{i}', 'me') for i in range(3)}), 3)
+        self.assertTrue(ring.credential('probe-journal', 'me').startswith('113:GATEWAY:'))
+        for slot, key_id in (('bridge0', 151), ('bridge1', 152)):
+            self.assertTrue(ring.credential(slot, 'me').startswith(f'{key_id}:GATEWAY:'))
+        self.assertEqual(ring.journal_reader_key_ids(), '113,151,152')
+        # the market-data slot reads the journal archive on its own GATEWAY key
+        self.assertEqual(KeyRing(marketdata=True).journal_reader_key_ids(), '113,131,151,152')
+        evidence = json.dumps(ring.evidence())
+        for secret in ring.secrets():
+            self.assertNotIn(secret, evidence)
 
     def test_redaction_in_retained_command_logs(self):
         ring = KeyRing()
@@ -339,7 +357,7 @@ class SlotEnvTest(unittest.TestCase):
     BRIDGE = {'BRIDGE_ME_JOURNAL_ARCHIVES', 'BRIDGE_JOURNAL_CONTROL_STREAM', 'BRIDGE_JOURNAL_STREAM', 'BRIDGE_JOURNAL_CHANNEL',
               'BRIDGE_REPLAY_STREAM', 'BRIDGE_JOURNAL_MTU', 'BRIDGE_LOCAL_HOST', 'BRIDGE_DRIVER_MODE', 'BRIDGE_DRIVER_TIMEOUT_MS',
               'BRIDGE_CORE_CLUSTER_ADDRESSES', 'BRIDGE_CORE_PORT_BASE', 'CLUSTER_PORT_STRIDE', 'BRIDGE_CORE_EGRESS_ENDPOINT',
-              'CORE_AUTH_CREDENTIAL', 'BRIDGE_INSTANCE_ID', 'BRIDGE_HTTP_BIND'}
+              'CORE_AUTH_CREDENTIAL', 'ME_JOURNAL_READER_CREDENTIAL', 'BRIDGE_INSTANCE_ID', 'BRIDGE_HTTP_BIND'}
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.dir = self.temp.name
@@ -381,6 +399,12 @@ class SlotEnvTest(unittest.TestCase):
                                      ('1408', '5000', instance))
                     self.assertEqual(env['BRIDGE_HTTP_BIND'], f.m['nodes'][slot] + ':9600')
                     self.assertEqual(env['BRIDGE_DRIVER_MODE'], driver)
+                    # its own GATEWAY key on the ME, one the members name as a journal reader
+                    reader = env['ME_JOURNAL_READER_CREDENTIAL']
+                    self.assertEqual(reader, f.keys.credential(slot, 'me'))
+                    self.assertTrue(reader.startswith(('151' if slot == 'bridge0' else '152') + ':GATEWAY:'))
+                    self.assertIn(reader.split(':')[0], f.keys.journal_reader_key_ids().split(','))
+                    self.assertIn(reader + '::users=*', f.keys.table('me').split(';'))
 
     def test_me_credential_env_name_must_be_the_one_the_forwarder_reads(self):
         f = self.fx(); f.m['credentials']['me']['credential_env'] = 'ME_CLIENT_CREDENTIAL'
@@ -450,6 +474,38 @@ class SlotEnvTest(unittest.TestCase):
         self.assertEqual(names, f.allowed_env())
         # every set value passes the guard
         assert_production_timeouts(core_fixture.DRIVER_ENV, f.allowed_env())
+
+    def test_me_member_archive_access_settings(self):
+        f = self.fx()
+        for i in range(3):
+            env = f.engine_env('me', i)
+            with self.subTest(member=i):
+                # the journal archive binds the member's own CLUSTER_ADDRESSES entry, never a wildcard
+                self.assertEqual(env['SETTLEMENT_JOURNAL_ARCHIVE_BIND'], env['CLUSTER_ADDRESSES'].split(',')[i])
+                self.assertNotIn(env['SETTLEMENT_JOURNAL_ARCHIVE_BIND'], ('0.0.0.0', '::', '*', ''))
+                credential = env['ME_AUTH_CREDENTIAL']
+                self.assertEqual(credential, f.keys.credential(f'me{i}', 'me'))
+                self.assertIn(credential + '::users=*', env['ME_AUTH_KEYS'].split(';'))
+                readers = env['SETTLEMENT_JOURNAL_READER_KEY_IDS'].split(',')
+                self.assertEqual(readers, [str(f.keys.keys[(p, 'me')][0]) for p in ('probe-journal', 'bridge0', 'bridge1')])
+                for key_id in readers:
+                    self.assertIn(f';{key_id}:GATEWAY:', ';' + env['ME_AUTH_KEYS'])
+                assert_production_timeouts(env, f.allowed_env())
+        ae = f.engine_env('ae', 0)
+        for name in ('ME_AUTH_CREDENTIAL', 'SETTLEMENT_JOURNAL_READER_KEY_IDS', 'SETTLEMENT_JOURNAL_ARCHIVE_BIND'):
+            self.assertNotIn(name, ae)
+
+    def test_journal_dump_presents_the_gateway_reader_key(self):
+        f = self.fx()
+        seen = {}
+        def execute(name, argv, environment=None, timeout=None):
+            seen.update(name=name, argv=argv, environment=environment)
+            return types.SimpleNamespace(stdout='{"kind":"end"}\nnoise\n')
+        f.execute = execute
+        self.assertEqual(f.journal_dump('me1'), ['{"kind":"end"}'])
+        self.assertEqual(seen['name'], 'probe')
+        self.assertEqual(seen['environment'], {'ME_AUTH_CREDENTIAL': f.keys.credential('probe-journal', 'me')})
+        self.assertIn('dump', seen['argv'])
 
     def test_probe_driver_names_are_allowed_for_the_probe_only(self):
         f = self.fx()

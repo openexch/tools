@@ -891,9 +891,15 @@ except Exception as e:print(json.dumps({'status':0,'error':str(e)}))
                'CLUSTER_PORT_BASE': str(self.m['ports'][engine + '_base']),
                'CLUSTER_PORT_STRIDE': str(self.m['ports']['stride'])}
         if engine == 'me':
+            # the journal archive listens on the member's own CLUSTER_ADDRESSES entry (a wildcard refuses the boot) and
+            # admits only the GATEWAY keys SETTLEMENT_JOURNAL_READER_KEY_IDS names
+            me = self.m['credentials']['me']
             env.update(METRICS_PORT=str(core_contracts.engine_http_port(self.m['ports'], f'me{index}')), SETTLEMENT_JOURNAL_ENABLED='true',
-                       SETTLEMENT_JOURNAL_DIR='/data/journal', SETTLEMENT_JOURNAL_ARCHIVE_BIND='0.0.0.0')
-            env[self.m['credentials']['me']['keys_env']] = self.keys.table('me')
+                       SETTLEMENT_JOURNAL_DIR='/data/journal', SETTLEMENT_JOURNAL_ARCHIVE_BIND=self.m['nodes'][f'me{index}'],
+                       SETTLEMENT_JOURNAL_READER_KEY_IDS=self.keys.journal_reader_key_ids())
+            env[me['keys_env']] = self.keys.table('me')
+            # the member's own REPLICA key: presented to its peers' member archives (replication, log-start reads)
+            env[me['credential_env']] = self.keys.credential(f'me{index}', 'me')
         else:
             env['CORE_NODE_PORT'] = str(core_contracts.engine_http_port(self.m['ports'], f'ae{index}'))
             env['CORE_AUTH_KEYS'] = self.keys.table('ae')
@@ -1097,7 +1103,9 @@ except Exception as e:print(json.dumps({'status':0,'error':str(e)}))
                        f'archive={self.m["nodes"][member]}:{self.m["ports"]["me_base"] + index * self.m["ports"]["stride"] + 10}',
                        f'local={self.m["nodes"]["probe"]}', 'control_stream=4010', 'stream=4001',
                        f'replay_port={self.m["ports"]["journal_replay"]}', f'source={member}']
-        r = self.execute('probe', argv, timeout=120)
+        # the journal archive admits only the GATEWAY keys the members name in SETTLEMENT_JOURNAL_READER_KEY_IDS
+        r = self.execute('probe', argv, environment={'ME_AUTH_CREDENTIAL': self.keys.credential('probe-journal', 'me')},
+                         timeout=120)
         return [l for l in r.stdout.splitlines() if l.startswith('{')]
 
     def me_open_legs(self):
@@ -1655,6 +1663,8 @@ except Exception as e:print(json.dumps({'status':0,'error':str(e)}))
                'BRIDGE_CORE_CLUSTER_ADDRESSES': ','.join(nodes[f'ae{i}'] for i in range(3)),
                'BRIDGE_CORE_PORT_BASE': str(ports['ae_base']), 'CLUSTER_PORT_STRIDE': str(ports['stride']),
                'BRIDGE_CORE_EGRESS_ENDPOINT': nodes[slot] + ':19394', 'CORE_AUTH_CREDENTIAL': self.keys.credential(slot, 'ae'),
+               # the ME journal archive admits only the GATEWAY keys the members name in SETTLEMENT_JOURNAL_READER_KEY_IDS
+               'ME_JOURNAL_READER_CREDENTIAL': self.keys.credential(slot, 'me'),
                'BRIDGE_INSTANCE_ID': instance, 'BRIDGE_HTTP_BIND': f'{nodes[slot]}:{ports["bridge_http"]}'}
         if mode == 'external':
             env['AERON_DIR'] = '/dev/shm/aeron-' + slot
