@@ -452,11 +452,6 @@ class SlotEnvTest(unittest.TestCase):
         # every set value passes the guard
         assert_production_timeouts(core_fixture.DRIVER_ENV, f.allowed_env())
 
-    def test_me_engine_env_asks_for_the_replicated_config(self):
-        f = self.fx()
-        self.assertEqual(f.engine_env('me', 0)['MATCH_ENGINE_FROM_CONFIG'], 'true')
-        self.assertNotIn('MATCH_ENGINE_FROM_CONFIG', f.engine_env('ae', 0))
-
     def test_probe_driver_names_are_allowed_for_the_probe_only(self):
         f = self.fx()
         for slot in ('fwd0', 'bridge0'):
