@@ -772,7 +772,6 @@ class CoreFixture(Fixture):
         if engine == 'me':
             env.update(METRICS_PORT=str(core_contracts.engine_http_port(self.m['ports'], f'me{index}')), SETTLEMENT_JOURNAL_ENABLED='true',
                        SETTLEMENT_JOURNAL_DIR='/data/journal', SETTLEMENT_JOURNAL_ARCHIVE_BIND='0.0.0.0')
-            env['MATCH_ENGINE_FROM_CONFIG'] = 'true'    # RUN:158: the replicated EngineConfig decides, not an env knob
             env[self.m['credentials']['me']['keys_env']] = self.keys.table('me')
         else:
             env['CORE_NODE_PORT'] = str(core_contracts.engine_http_port(self.m['ports'], f'ae{index}'))
