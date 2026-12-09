@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Fixture v2: the OMS + ledger core topology.
+"""The core topology's owned, private-network Docker fixture; runs frozen artifacts and never builds them.
 
-Same ownership, evidence and teardown rules as the legacy Fixture (it is reused, not copied): every
-Docker object carries the run label and an unpredictable token, nothing is reset, failed state is
-kept. What changes: the role set (no OMS, no market gateway, no legacy bridge), per-run session keys
-for AE and ME with secrets redacted from every retained log, the core probe and journal probe,
+Every Docker object carries the run label and an unpredictable token, nothing is reset, failed state is
+kept. Per-run session keys for AE and ME with secrets redacted from every retained log, the core probe and journal probe,
 optional slots for the C++ forwarder and bridge that start from a pinned binary or are skipped and
 said so, the ``shadow0`` slot for the shadow replica (the core jar as ``CORE_ROLE=replica`` on the replica kinds, reserved
 on every other manifest), cpuset-pinned engines and production timeouts.
@@ -19,6 +17,7 @@ import shlex
 import copy
 import shutil
 import subprocess
+import threading
 import time
 import uuid
 import zipfile
@@ -28,8 +27,19 @@ import core_contracts
 from core_contracts import (ENGINES, PROBE_ENV, PROCESS_ENV, SLOTS, assert_production_timeouts, check_image_config,
                             validate_core_manifest)
 from credentials import KeyRing, redact
-from fixture import JAVA, LABEL, Fixture
 import journal_decode
+
+# The partition sampler reads the registry from the main thread while a helper call runs on another thread
+REGISTRY_LOCK = threading.RLock()
+LABEL = 'org.openexchange.runtime-fixture'
+JAVA = ['java', '--add-opens', 'java.base/jdk.internal.misc=ALL-UNNAMED',
+        '--add-opens', 'java.base/sun.nio.ch=ALL-UNNAMED',
+        '--add-opens', 'java.base/java.nio=ALL-UNNAMED',
+        '-Xms128m', '-Xmx512m', '-Duser.home=/data', '-Daeron.dir=/dev/shm/aeron',
+        '-Daeron.threading.mode=SHARED', '-Daeron.archive.threading.mode=SHARED',
+        # read by none of today's engines (the core and the ME set the length explicitly; the core takes
+        # ARCHIVE_SEGMENT_LENGTH); kept so older artifacts that honour it keep the length they were measured with
+        '-Daeron.archive.segment.file.length=1048576']
 
 ENGINE_COMMON = {'CLUSTER_PORT_STRIDE': '100', 'BASE_DIR': '/data/state', 'TRANSPORT_DRIVER_MODE': 'embedded',
                  'TRANSPORT_IDLE_MODE': 'backoff', 'TRANSPORT_TERM_LENGTH': '1m', 'TRANSPORT_LOG_TERM_LENGTH': '1m',
@@ -73,7 +83,7 @@ DEFAULT_RISK = {'version': 1, 'min_qty': 1, 'max_qty': 10**6 * FP, 'collar_bps':
                 'slippage_bps': 100}
 PORT_OFFSETS = {'archive': 1, 'ingress': 2, 'member': 3, 'log': 4, 'transfer': 5}
 # The core's archive segment length on the replica and full drill kinds (members and the replica), a core setting
-# (ARCHIVE_SEGMENT_LENGTH) since the core stopped hard-coding 64 MiB: the core never read fixture.JAVA's
+# (ARCHIVE_SEGMENT_LENGTH) since the core stopped hard-coding 64 MiB: the core never read JAVA's
 # -Daeron.archive.segment.file.length (it sets the length explicitly), so the env setting is what makes a 1m fixture log
 # purge in whole 1 MiB segments. archive_listing reads the length a recording actually got from its catalog descriptor,
 # never from this constant.
@@ -303,7 +313,7 @@ def archive_listing(state_root, member):
     return out
 
 
-class CoreFixture(Fixture):
+class CoreFixture:
     # time seams: the fault helpers wait on real time, the unit tests on a fake clock
     clock = staticmethod(time.time)
     gateway_slots = False            # a manifest without the gateway roles (set in __init__)
@@ -358,8 +368,89 @@ class CoreFixture(Fixture):
 
     # ---------------------------------------------------------------- evidence hygiene
 
+    def save(self):
+        # The registry is saved under one lock; a dict resized by another thread mid-dump is retried.
+        with REGISTRY_LOCK:
+            for _ in range(20):
+                try:
+                    text = json.dumps(self.registry, indent=2) + '\n'
+                    break
+                except RuntimeError:
+                    time.sleep(0.01)
+            else:
+                text = json.dumps(self.registry, indent=2) + '\n'
+            temp = self.root / 'owner.json.tmp'
+            temp.write_text(text)
+            temp.replace(self.root / 'owner.json')
+
+    def next_command_seq(self):
+        with REGISTRY_LOCK:
+            sequence = self.registry['command_seq']
+            self.registry['command_seq'] += 1
+        self.save()
+        return sequence
+
+    def inspect(self, kind, resource_id):
+        row = json.loads(self.command(['docker', kind, 'inspect', resource_id]).stdout)[0]
+        labels = row.get('Labels', {}) if kind == 'network' else row.get('Config', {}).get('Labels', {})
+        if labels.get(LABEL) != self.run_id or labels.get(LABEL + '.token') != self.token:
+            raise Violation('refusing operation on an unowned Docker resource')
+        return row
+
+    def start_network(self):
+        existing = self.command(['docker', 'network', 'ls', '--format', '{{.ID}}']).stdout.split()
+        if existing:
+            networks = json.loads(self.command(['docker', 'network', 'inspect', *existing]).stdout)
+            wanted = ipaddress.ip_network(self.m['network']['subnet'])
+            for row in networks:
+                for config in (row.get('IPAM', {}).get('Config') or []):
+                    subnet = config.get('Subnet')
+                    if subnet and ':' not in subnet and wanted.overlaps(ipaddress.ip_network(subnet)):
+                        raise Inconclusive('fixture subnet overlaps an existing Docker network')
+        network = self.command(['docker', 'network', 'create', '--internal', '--subnet', self.m['network']['subnet'],
+                                '--gateway', self.gateway, '--label', LABEL + '=' + self.run_id,
+                                '--label', LABEL + '.token=' + self.token, self.run_id]).stdout.strip()
+        self.registry['network_id'] = network; self.save()
+        self.inspect('network', network)
+
+    def http(self, name, port, path):
+        """GET ``path`` on a fixture node from the probe container: {'status', 'body'} (status 0 and 'error' when the
+        request did not complete)."""
+        if name not in self.m['nodes'] or not path.startswith('/'):
+            raise Violation('HTTP target outside fixture')
+        code = '''import json,sys,urllib.request,urllib.error
+r=json.loads(sys.stdin.read())
+try:
+ response=urllib.request.urlopen(urllib.request.Request(r['url'],method='GET'),timeout=5)
+ print(json.dumps({'status':response.status,'body':response.read().decode()}))
+except urllib.error.HTTPError as e:print(json.dumps({'status':e.code,'body':e.read().decode()}))
+except Exception as e:print(json.dumps({'status':0,'error':str(e)}))
+'''
+        response = self.execute('probe', ['python3', '-c', code],
+                                input=json.dumps({'url': f'http://{self.m["nodes"][name]}:{port}{path}'}), timeout=15)
+        return json.loads(response.stdout)
+
+    def wait_http(self, name, port, path, timeout=90, predicate=None):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            response = self.http(name, port, path)
+            if response['status'] == 200 and (predicate is None or predicate(response)):
+                return response
+            targets = self.registry.get('fault_targets') or {}
+            for role, cid in self.registry['containers'].items():
+                state = self.inspect('container', cid)['State']
+                if not state['Running']:
+                    # A container that a fault helper deliberately took down is not an unexpected
+                    # exit while its fault row is open and inside its declared bound; anything else still aborts.
+                    row = targets.get(role)
+                    if row and time.time_ns() <= row['until_ns']:
+                        continue
+                    raise Inconclusive(f'fixture process {role} exited {state["ExitCode"]} before readiness')
+            time.sleep(.5)
+        raise Inconclusive('startup deadline exceeded: ' + name + path)
+
     def command(self, argv, *, input=None, timeout=60, check=True, env=None, accepted=(0,)):
-        """As Fixture.command, with every session secret redacted from the retained argv and output.
+        """Run one host command and retain its argv, exit code and output, every session secret redacted.
 
         ``accepted`` names exit codes that are evidence, not failure (a probe reporting REFUSED or
         UNKNOWN); the scenario judges them and the runner does not count them as child failures.
@@ -752,7 +843,37 @@ class CoreFixture(Fixture):
         try:
             self.redact_probe_state()
         finally:
-            super().close()
+            self.teardown()
+
+    def teardown(self):
+        """Collect the logs, then remove only owned resources: the containers, the database (after its pid is proven
+        ours) and the network. Every failure is collected and raised at the end."""
+        failures = []
+        try:
+            self.collect_logs()
+        except Exception as error:
+            failures.append('log collection: ' + str(error))
+        for name, cid in reversed(list(self.registry['containers'].items())):
+            try:
+                self.inspect('container', cid)
+                self.command(['docker', 'rm', '-f', cid])
+                del self.registry['containers'][name]; self.save()
+            except Exception as error:
+                failures.append(name + ': ' + str(error))
+        if self.registry['pg_started']:
+            data = self.root / 'postgres'
+            pid = int((data / 'postmaster.pid').read_text().splitlines()[0])
+            if pid != self.registry['pg_pid'] or str(data).encode() not in Path(f'/proc/{pid}/cmdline').read_bytes():
+                raise Violation('Postgres process ownership changed; refusing stop')
+            self.command([self.pg / 'pg_ctl', '-D', data, '-m', 'fast', '-w', 'stop'])
+            self.registry['pg_started'] = False; self.save()
+        network = self.registry['network_id']
+        if network and not self.registry['containers']:
+            self.inspect('network', network)
+            self.command(['docker', 'network', 'rm', network])
+            self.registry['network_id'] = None; self.save()
+        self.registry['teardown_failures'] = failures; self.save()
+        if failures: raise Inconclusive('fixture teardown incomplete: ' + '; '.join(failures))
 
     def execute(self, name, argv, *, input=None, timeout=30, environment=None, check=True, accepted=(0,)):
         # the pinned T1 drivers' names (PROBE_ENV) are allowed on the probe container only

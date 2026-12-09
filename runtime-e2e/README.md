@@ -4,16 +4,13 @@ Isolated runtime acceptance harness. It runs already-built, sha256-pinned artifa
 
 The single-host fixture proves process behaviour only. It cannot establish host-failure tolerance.
 
-## Topologies
+## Topology
 
-The manifest's `schema_version` selects the topology. `core-*` scenarios need a version 2 manifest and only they accept one.
-
-- Core topology (`schema_version: 2`, `topology: core`, validated by `core_contracts.py`): the v1 layout. Roles are exactly `me0-2` (matching engine), `ae0-2` (order and ledger core), `fwd0`, `fwd1` (C++ ME forwarders), `bridge0`, `bridge1` (C++ settlement bridges), `projector`, `shadow0` (the shadow replica on the replica kinds, reserved on every other manifest) and `probe`. The v0.5 roles `oms`, `market`, `bridge` and `xprojector` are refused. PostgreSQL carries only the money-journal history projection.
-- v0.5 topology (`schema_version: 1`, validated by `contracts.py`): three matching nodes, three assets nodes, OMS, settlement bridge, market gateway, money-journal projector and fresh PostgreSQL databases with TimescaleDB.
+One topology, the core topology (`schema_version: 2`, `topology: core`, validated by `core_contracts.py`): the v1 layout. The runner refuses any other manifest. Roles are exactly `me0-2` (matching engine), `ae0-2` (order and ledger core), `fwd0`, `fwd1` (C++ ME forwarders), `bridge0`, `bridge1` (C++ settlement bridges), `projector`, `shadow0` (the shadow replica on the replica kinds, reserved on every other manifest) and `probe`. The v0.5 roles `oms`, `market`, `bridge` and `xprojector` are refused. PostgreSQL carries only the money-journal history projection.
 
 ## Requirements
 
-Python 3, Docker, PostgreSQL 16 binaries (`initdb`, `pg_ctl`, `psql`; TimescaleDB for the v0.5 topology), a Linux image addressed by `sha256` digest containing Java 21 and Python 3, and the pinned artifacts. Core slots run C++ binaries from `cluster-tools` (forwarder, bridge, `aeronmd` and its libraries), bind-mounted and pinned by sha256 and source commit.
+Python 3, Docker, PostgreSQL 16 binaries (`initdb`, `pg_ctl`, `psql`), a Linux image addressed by `sha256` digest containing Java 21 and Python 3, and the pinned artifacts. Core slots run C++ binaries from `cluster-tools` (forwarder, bridge, `aeronmd` and its libraries), bind-mounted and pinned by sha256 and source commit.
 
 Run the tools with plain `python3`, not `python3 -I`: they import modules from their own directory.
 
@@ -22,10 +19,6 @@ Run the tools with plain `python3`, not `python3 -I`: they import modules from t
 ```bash
 # unit tests, no Docker needed
 python3 -m unittest discover -s runtime-e2e -p 'test_*.py'
-
-# probes for the v0.5 topology (compiled against the supplied jars, never changes them)
-python3 runtime-e2e/build_probes.py --me-jar /abs/match-cluster.jar --oms-jar /abs/oms.jar \
-  --output /abs/new-probe-dir
 
 # probes for the core topology (CoreProbe against the core jar, JournalProbe against the ME jar)
 python3 runtime-e2e/build_core_probes.py --core-jar /abs/core-cluster.jar --me-jar /abs/match-cluster.jar \
@@ -52,8 +45,6 @@ Helper tools (each prints its own usage):
 
 Unknown scenario names fail closed.
 
-Core topology:
-
 - `core-boot`: genesis, authentication refusals and a core authority refusal.
 - `core-smoke`: funding at genesis, gate open, creates reach dispatch.
 - `core-boots-N`: N fresh boots (1 to 20).
@@ -61,25 +52,22 @@ Core topology:
 - `core-drill-<name>` on the replica kinds: the shadow replica and peer-loss drills (see "Shadow replica" below).
 - `core-act-*`: the activation cases at the current wire (`activation.py`; the case table is in its docstring). The cross-version, rollback and A05 upgrade cases, the X-A2 partial genesis and the base (s16) kinds on older pinned builds are retired with the clean genesis; backward compatibility comes back as a designed upgrade suite after v1.0.0.
 
-v0.5 topology: `critical-path-smoke`, `harness-negative-controls`, `false-ready`, `false-ready-ae`, `pruner-exception`, `offline-purge-rejoin`, `baseline-fault-reproduction`, `readiness-me`, `readiness-ae`, `readiness-lag-election-idle`, `log-channel-me`, `log-channel-ae`, `journal-oms-restart`, `oms-recovery-admission`, `oms-durable-request-id`, `execution-projector-replay-crash`, `oms-hold-release-authority`, `benchmark-preflight`, `benchmark-normal`, `benchmark-n-minus-one`. Fault scenarios need the pinned `java/FixtureProbe.java` helper and benchmark scenarios the pinned `java/BenchmarkProbe.java`, recorded in the manifest's `test_helper` and `benchmark_helper`.
-
 ## Run rules
 
 - Every run needs a new run id and a fresh state root at exactly `<manifest dir>/fixtures/<run id>`. The output directory must not exist. State and evidence are never reset or reused; keep a copy of each manifest.
 - Images are addressed by `sha256`, never by tag. Repeats change only the run id and state path.
 - Core manifests require `timeouts: production`. Environment names are allowlisted per process (`PROCESS_ENV`) and per image (`IMAGE_ENV`); no value may carry a `-D...timeout` style override. The only exempt names are `FWD_DRIVER_TIMEOUT_MS=5000` and `BRIDGE_DRIVER_TIMEOUT_MS=5000`. Every engine member gets its own disjoint cpuset; the network is `--internal`.
 - Credentials are minted per run (`credentials.py`): the core gets `CORE_AUTH_KEYS`, each client `CORE_AUTH_CREDENTIAL`. Secrets are redacted from every retained command line, output, log and probe state file before teardown.
-- Teardown removes only Docker objects carrying both the run label and the run's ownership token, and only the owned PostgreSQL process. After an uncatchable signal, finish cleanup with `Fixture(manifest, attach=True).close()` (or `CoreFixture`). Never prune Docker or reset a database by hand.
+- Teardown removes only Docker objects carrying both the run label and the run's ownership token, and only the owned PostgreSQL process. After an uncatchable signal, finish cleanup with `CoreFixture(manifest, attach=True).close()`. Never prune Docker or reset a database by hand.
 - Keep manifests and state roots in a run directory outside every repository: `state_root` lives under the manifest directory and holds staged binaries.
 
 ## Results and oracles
 
 Results are `PASS`, `FAIL` or `INCONCLUSIVE`; only `PASS` exits zero. All subprocess exits and outputs are retained, and the runner copies the harness sources into the evidence directory with their hashes.
 
-- v0.5 money oracle: integer units (1e-8), fixed-price LIMIT orders, no fees or amendments, two equal observations after input closes. Missing genesis, pending state or an unmodelled movement is INCONCLUSIVE.
 - Core oracles: `core_oracle.py` (money rules M1 to M14) and `order_oracle.py` (order rules O1 to O12) judge one `core-sample-v2` document (format in `oracle_model.py`), FAIL over INCONCLUSIVE over PASS.
 - The journal is decoded in Python from the pinned schema XML in `schemas/` (`journal_decode.py`, profiles and hashes in `schemas/journal-profiles.json`). Unknown records stop the decode. The one profile is `me-journal-4` (ME journal, schema 4 version 2: records 1-3 carry the ME cluster time as `cluster_time_us`, epoch microseconds). `sbe-schema-ids.txt` at the repo root lists every SBE schema id in use across the repos (the same file in each); `test_sbe_schema_ids.py` holds the copies in `schemas/` to it.
-- Smoke request timings include orchestration and are not performance measurements. A benchmark baseline needs all declared repeats; one repeat is not enough.
+- Smoke request timings include orchestration and are not performance measurements.
 
 Known limits:
 

@@ -24,7 +24,7 @@ The previous v0.5 stack (`oms`, `admin-gateway`, `trading-ui`) still runs the de
 
 | Directory | What it is | Target | Language |
 |---|---|---|---|
-| [`runtime-e2e/`](runtime-e2e/README.md) | Isolated Docker acceptance harness: runs pinned, already-built artifacts, injects faults, judges money and order state with oracles | v1 core topology and the v0.5 topology | Python, Java probes |
+| [`runtime-e2e/`](runtime-e2e/README.md) | Isolated Docker acceptance harness: runs pinned, already-built artifacts, injects faults, judges money and order state with oracles | v1 core topology | Python, Java probes |
 | [`market-sim/`](market-sim/README.md) | Agent-based market simulator and demo canary with a health endpoint | v0.5 OMS REST API | Go |
 | [`money-check/`](money-check/README.md) | Read-only money invariant checker (conservation, locked equals open holds, every hold on a live order, non-negativity) | the core (both sides from the core and its money history) | Python |
 | [`obs-sampler/`](obs-sampler/README.md) | Read-only observation sampler, one per host; its sample files are judged offline by `runtime-e2e/observation.py` | any host of the core topology | Go |
