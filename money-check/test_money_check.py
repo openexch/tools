@@ -58,22 +58,29 @@ class SourceSelection(unittest.TestCase):
         self.assertEqual(code, 64)
 
     def test_negative_control_the_core_flags_parse(self):
-        args = build_arg_parser().parse_args(["--cut", "cut.json", "--core-timeout", "5"])
-        self.assertEqual((args.cut, args.core_timeout), ("cut.json", 5))
+        args = build_arg_parser().parse_args(["--core-bridge-jar", "b.jar", "--core-bridge-sha256", "a" * 64,
+                                              "--core-timeout", "5"])
+        self.assertEqual((args.core_bridge_jar, args.core_bridge_sha256, args.core_timeout), ("b.jar", "a" * 64, 5))
+
+    def test_the_cut_flags_are_gone(self):
+        for flag in ("--cut", "--artifact-root"):
+            with self.subTest(flag=flag):
+                code, err = self.run_main([flag, "x"])
+                self.assertEqual(code, 64)
+                self.assertIn("unrecognized arguments", err)
 
 
 class CoreReadEnvironment(unittest.TestCase):
-    """CoreDump and the order snapshot reader address the same core: each gets every addressing value it reads, in its
-    own names. CoreDump builds its ingress endpoints with the cluster-kit port math, whose stride defaults to 0, so a
+    """dump and order-dump (both core-bridge.jar, the same settings) address the same core. CoreDump builds its ingress endpoints with the cluster-kit port math, whose stride defaults to 0, so a
     dump without the stride sends all three members' requests to one port on a box that runs several members."""
 
     ARGV = ["--core-addresses", "10.0.0.1,10.0.0.2,10.0.0.3", "--core-port-base", "9300",
             "--local-host", "10.0.0.9", "--driver-mode", "embedded"]
 
-    # CoreDump's names (BridgeConfig.fromEnv, ClusterPorts.stride) against the reader's names (CoreProbe)
-    SAME_VALUE = (("BRIDGE_CORE_CLUSTER_ADDRESSES", "CORE_ADDRESSES"), ("BRIDGE_CORE_PORT_BASE", "CORE_PORT_BASE"),
-                  ("CLUSTER_PORT_STRIDE", "CLUSTER_PORT_STRIDE"), ("BRIDGE_LOCAL_HOST", "CORE_LOCAL_HOST"),
-                  ("COREDUMP_DRIVER_MODE", "CORE_PROBE_DRIVER_MODE"))
+    # core-bridge.jar's names (BridgeConfig.fromEnv, ClusterPorts.stride, CoreDumpDriver), read by both subcommands
+    SAME_VALUE = (("BRIDGE_CORE_CLUSTER_ADDRESSES", "BRIDGE_CORE_CLUSTER_ADDRESSES"),
+                  ("BRIDGE_CORE_PORT_BASE", "BRIDGE_CORE_PORT_BASE"), ("CLUSTER_PORT_STRIDE", "CLUSTER_PORT_STRIDE"),
+                  ("BRIDGE_LOCAL_HOST", "BRIDGE_LOCAL_HOST"), ("COREDUMP_DRIVER_MODE", "COREDUMP_DRIVER_MODE"))
 
     def env(self, *extra):
         return core_env(build_arg_parser().parse_args(self.ARGV + list(extra)), "tool-key", "admin-key")
@@ -101,71 +108,42 @@ class CoreReadEnvironment(unittest.TestCase):
                          ("tool-key", "admin-key"))
 
 
-class CoreProgramsFromTheCut(unittest.TestCase):
-    """money_check runs CoreDump (tools.core-dump) and the order snapshot reader (harness.core_probe on
-    artifacts.core-cluster.jar) from the cut's bytes, re-hashed; no cut, a missing entry or other bytes refuse to run."""
+class CoreBridgeProgram(unittest.TestCase):
+    """Both reads run from core-bridge.jar, re-hashed against the sha256 named: no jar, no digest, a malformed digest or
+    other bytes refuse to run (exit 1)."""
 
     def setUp(self):
         import hashlib
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = self.tmp.name
-        self.files = {}
-        for name in ("core-bridge.jar", "CoreProbe.jar", "core-cluster.jar"):
-            path = os.path.join(self.dir, name)
-            with open(path, "wb") as fh:
-                fh.write(name.encode())
-            self.files[name] = {"path": path, "sha256": hashlib.sha256(name.encode()).hexdigest()}
-        self.doc = {"cut_id": "dev-cut-1",
-                    "tools": {"core-dump": dict(self.files["core-bridge.jar"], main=core_expected.CORE_DUMP_MAIN)},
-                    "harness": {"core_probe": self.files["CoreProbe.jar"]},
-                    "artifacts": {"core-cluster.jar": self.files["core-cluster.jar"]}}
+        self.jar = os.path.join(self.dir, "core-bridge.jar")
+        with open(self.jar, "wb") as fh:
+            fh.write(b"core-bridge")
+        self.sha = hashlib.sha256(b"core-bridge").hexdigest()
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def cut(self, doc):
-        path = os.path.join(self.dir, "cut.json")
-        with open(path, "w") as fh:
-            json.dump(doc, fh)
-        return path
-
-    def test_the_programs_are_the_cut_jars(self):
-        dump, probe = core_expected.cut_programs(self.cut(self.doc), java=("java",))
-        self.assertEqual(dump, ["java", "-cp", self.files["core-bridge.jar"]["path"], core_expected.CORE_DUMP_MAIN])
-        self.assertEqual(probe, ["java", "-cp", f'{self.files["CoreProbe.jar"]["path"]}:{self.files["core-cluster.jar"]["path"]}',
-                                 "CoreProbe", "order-dump"])
-        dump, _ = core_expected.cut_programs(self.cut(self.doc))
+    def test_both_reads_are_the_jar_subcommands(self):
+        dump, orders = core_expected.bridge_programs(self.jar, self.sha, java=("java",))
+        self.assertEqual(dump, ["java", "-jar", self.jar, "dump"])
+        self.assertEqual(orders, ["java", "-jar", self.jar, "order-dump"])
+        dump, _ = core_expected.bridge_programs(self.jar, self.sha)
         self.assertEqual(dump[:2], ["java", "--add-opens"])
 
-    def test_an_artifact_root_keeps_the_names_and_the_digests(self):
-        other = os.path.join(self.dir, "box")
-        os.mkdir(other)
-        for name in self.files:
-            shutil.copyfile(self.files[name]["path"], os.path.join(other, name))
-        dump, _ = core_expected.cut_programs(self.cut(self.doc), other, java=("java",))
-        self.assertEqual(dump[2], os.path.join(other, "core-bridge.jar"))
-        with open(os.path.join(other, "core-bridge.jar"), "ab") as fh:
-            fh.write(b"x")
-        with self.assertRaisesRegex(core_expected.OperationalError, "hashes to .* the cut pins"):
-            core_expected.cut_programs(self.cut(self.doc), other)
-
-    def test_no_cut_no_entry_or_other_bytes_refuse(self):
+    def test_no_jar_no_digest_or_other_bytes_refuse(self):
         E = core_expected.OperationalError
-        with self.assertRaisesRegex(E, "needs --cut MANIFEST"):
-            core_expected.cut_programs(None)
-        with self.assertRaisesRegex(E, "not a readable cut manifest"):
-            core_expected.cut_programs(os.path.join(self.dir, "missing.json"))
-        for key, sub, text in (("tools", "core-dump", "names no tools.core-dump jar"),
-                               ("harness", "core_probe", "names no harness.core_probe jar"),
-                               ("artifacts", "core-cluster.jar", "names no artifacts.core-cluster.jar")):
-            doc = json.loads(json.dumps(self.doc))
-            del doc[key][sub]
-            with self.assertRaisesRegex(E, text):
-                core_expected.cut_programs(self.cut(doc))
-        doc = json.loads(json.dumps(self.doc))
-        doc["tools"]["core-dump"]["main"] = "x"
-        with self.assertRaisesRegex(E, "main is 'x'"):
-            core_expected.cut_programs(self.cut(doc))
+        with self.assertRaisesRegex(E, "needs --core-bridge-jar"):
+            core_expected.bridge_programs(None, self.sha)
+        for bad in (None, "", self.sha.upper(), self.sha[:-1], self.sha + "0"):
+            with self.subTest(sha=bad), self.assertRaisesRegex(E, "needs --core-bridge-sha256"):
+                core_expected.bridge_programs(self.jar, bad)
+        with self.assertRaisesRegex(E, "is not readable"):
+            core_expected.bridge_programs(os.path.join(self.dir, "missing.jar"), self.sha)
+        with open(self.jar, "ab") as fh:
+            fh.write(b"x")
+        with self.assertRaisesRegex(E, "hashes to .* not the named"):
+            core_expected.bridge_programs(self.jar, self.sha)
 
     def test_key_files_must_be_private(self):
         path = os.path.join(self.dir, "admin.key")
@@ -195,7 +173,8 @@ def order(oid, user, side, price, qty, filled=0, status="NEW", typ="LIMIT", hold
         hold_amount = price * qty // M if side == "BUY" else qty
     return {"order": oid, "user": user, "market": 1, "status": status, "side": side, "type": typ, "tif": "GTC",
             "price": price, "quantity": qty, "filled": filled, "remaining": qty - filled, "stop_price": 0,
-            "hold_asset": hold_asset, "hold_amount": hold_amount, "budget": 0}
+            "display_qty": 0, "expires_at_us": 0, "hold_asset": hold_asset, "hold_amount": hold_amount,
+            "me_order_id": oid + 1000, "hidden_qty": 0, "slice_seq": 0, "budget": 0}
 
 
 class Proc:
@@ -222,7 +201,7 @@ class FakeCore:
         if argv[-1] == "order-dump":
             st = self.state(self.orders)
             self.orders += 1
-            return Proc(0, json.dumps({"verb": "order-dump", "pages": 1, "count": len(st[1]), "orders": st[1]}) + "\n")
+            return Proc(0, json.dumps({"pages": 1, "count": len(st[1]), "asOfLogPosition": 4096, "orders": st[1]}) + "\n")
         st = self.state(self.dumps)
         self.dumps += 1
         if self.dump_rc:
@@ -238,7 +217,8 @@ COUNTERS = lambda: {"m0": {"core_pending_commands": 0, "core_release_backlog": 0
 
 
 def sweep(core, **kw):
-    reader = core_expected.CoreReader(["java", "CoreDump"], ["java", "CoreProbe", "order-dump"], ENV, 5, run=core.run)
+    reader = core_expected.CoreReader(["java", "-jar", "b.jar", "dump"], ["java", "-jar", "b.jar", "order-dump"], ENV, 5,
+                                      run=core.run)
     logs = []
     kw.setdefault("sleep", lambda s: None)
     kw.setdefault("counters_source", COUNTERS)
@@ -425,10 +405,11 @@ class CoreExpectedSide(unittest.TestCase):
             keys.append(p)
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            code = main(["--tool-key-file", keys[0], "--admin-key-file", keys[1], "--cut",
-                         os.path.join(tmp.name, "missing.json"), "--core-metrics", "http://127.0.0.1:9/metrics"])
+            code = main(["--tool-key-file", keys[0], "--admin-key-file", keys[1], "--core-bridge-jar",
+                         os.path.join(tmp.name, "missing.jar"), "--core-bridge-sha256", "a" * 64,
+                         "--core-metrics", "http://127.0.0.1:9/metrics"])
         self.assertEqual(code, 1)
-        self.assertIn("not a readable cut manifest", err.getvalue())
+        self.assertIn("is not readable", err.getvalue())
         guard_clean_is_not_unreachable(code)
         self.assertIn("operational error", err.getvalue())
 
@@ -485,6 +466,93 @@ class CoreExpectedSide(unittest.TestCase):
             guard_timeout_is_operational(sweep_copy())
         self.assertEqual(str(caught.exception), "CoreDump timeout reported as UNSTABLE")
         print("\nCONTROL CoreDump exit 3 passed through ->", caught.exception)
+
+
+class StrictAnswers(unittest.TestCase):
+    """Both programs' answers are read strictly: an extra key, a missing key, a value that is not an integer, a second
+    line or a count that is not the rows' is an operational error (exit 1), never a judged state."""
+
+    def read(self, dump_out=None, orders_out=None, orders_rc=0):
+        d, o = CLEAN
+        outs = {"dump": dump_out if dump_out is not None else json.dumps(d),
+                "order-dump": orders_out if orders_out is not None else
+                json.dumps({"pages": 1, "count": len(o), "asOfLogPosition": 1, "orders": o})}
+        run = lambda argv, **kw: Proc(orders_rc if argv[-1] == "order-dump" else 0, outs[argv[-1]], "refused")
+        reader = core_expected.CoreReader(["j", "dump"], ["j", "order-dump"], ENV, 5, run=run)
+        return reader.dump(), reader.orders()
+
+    def test_the_clean_answers_are_read(self):
+        dump, orders = self.read()
+        self.assertEqual(len(dump["balances"]), 2)
+        self.assertEqual(len(orders), 2)
+
+    def test_a_dump_that_is_not_exactly_the_programs_is_refused(self):
+        d, _ = CLEAN
+        E = core_expected.OperationalError
+        cases = {
+            "an extra key": dict(d, verdict="exact"),
+            "a missing key": {k: v for k, v in d.items() if k != "holds"},
+            "an extra balance key": dict(d, balances=[dict(d["balances"][0], reserved=0)]),
+            "a missing hold key": dict(d, holds=[{k: v for k, v in d["holds"][0].items() if k != "remaining"}]),
+            "a string number": dict(d, balances=[dict(d["balances"][0], available="900")]),
+            "a fraction": dict(d, balances=[dict(d["balances"][0], locked=1.5)]),
+            "a bool": dict(d, consumePosition=True),
+        }
+        for name, doc in cases.items():
+            with self.subTest(name), self.assertRaises(E):
+                self.read(dump_out=json.dumps(doc))
+        with self.assertRaisesRegex(E, "printed 2 lines"):
+            self.read(dump_out=json.dumps(d) + "\n" + json.dumps(d))
+
+    def test_an_order_dump_that_is_not_exactly_the_programs_is_refused(self):
+        _, o = CLEAN
+        E = core_expected.OperationalError
+        doc = {"pages": 1, "count": len(o), "asOfLogPosition": 1, "orders": o}
+        cases = {
+            "an extra key": dict(doc, outcome="OK"),
+            "a wrong count": dict(doc, count=len(o) + 1),
+            "an extra order key": dict(doc, orders=[dict(o[0], note="x"), o[1]]),
+            "a missing order key": dict(doc, orders=[{k: v for k, v in o[0].items() if k != "hold_amount"}, o[1]]),
+            "a status that is not a name": dict(doc, orders=[dict(o[0], status=3), o[1]]),
+            "a price that is a string": dict(doc, orders=[dict(o[0], price="1"), o[1]]),
+        }
+        for name, d in cases.items():
+            with self.subTest(name), self.assertRaises(E):
+                self.read(orders_out=json.dumps(d))
+        with self.assertRaisesRegex(E, "order-dump exited 4"):
+            self.read(orders_rc=4)
+
+
+class VerdictNumbers(unittest.TestCase):
+    """A judged sweep carries the numbers it was judged on: per asset the core's total and the money history's
+    deposits and withdrawals, and the journal position (the core's money journal head, the history head)."""
+
+    def test_ok_carries_every_asset_and_the_position(self):
+        result, code, _ = sweep(FakeCore([CLEAN]), funding=lambda: ({0: 1000 * M, 1: 10 * M}, {}, 9),
+                                counters_source=COUNTERS)
+        self.assertEqual((code, result["status"]), (0, "OK"))
+        self.assertEqual(result["per_asset"], [{"assetId": 0, "total": 1000 * M, "deposits": 1000 * M, "withdrawals": 0},
+                                               {"assetId": 1, "total": 10 * M, "deposits": 10 * M, "withdrawals": 0}])
+        self.assertEqual(result["judged_at"], {"core_journal_seq": 9, "history_head": 9})
+
+    def test_a_breach_carries_the_numbers_too(self):
+        result, code, _ = sweep(FakeCore([CLEAN]), funding=lambda: ({0: 1000 * M, 1: 12 * M}, {1: M}, 9))
+        self.assertEqual((code, result["status"]), (2, "VIOLATED"))
+        self.assertIn({"assetId": 1, "total": 10 * M, "deposits": 12 * M, "withdrawals": M}, result["per_asset"])
+
+    def test_a_core_and_history_with_no_asset_is_never_ok(self):
+        empty = (dump_doc([], []), [])
+        result, code, _ = sweep(FakeCore([empty]), funding=lambda: ({}, {}, 9))
+        self.assertEqual((code, result["status"]), (4, "INDETERMINATE"))
+        self.assertNotIn("per_asset", result)
+        conservation = next(c for c in result["checks"] if c["name"] == "conservation")
+        self.assertIn("nothing to judge", conservation["reason"])
+
+    def test_a_history_behind_the_core_has_no_per_asset(self):
+        result, code, _ = sweep(FakeCore([CLEAN]), funding=lambda: ({0: 1000 * M, 1: 10 * M}, {}, 8))
+        self.assertEqual((code, result["status"]), (4, "INDETERMINATE"))
+        self.assertNotIn("per_asset", result)
+        self.assertEqual(result["judged_at"], {"core_journal_seq": 9, "history_head": 8})
 
 
 class FakePsql:

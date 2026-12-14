@@ -32,8 +32,8 @@ OBS_DRILL_LOAD_EVERY_S 5, OBS_DRILL_STALL_S 60, OBS_DRILL_CATCHUP_S 120, OBS_DRI
 OBS_DRILL_EXIT_WAIT_S 5 (after the resume: a process that exited is restarted, as its supervisor would, and the restart is
 recorded as an action), OBS_DRILL_KILL_GAP_S 30 (each restarted life lasts at least this long, more than two sample
 periods, so the sampler sees every life). Inputs:
-OBS_SAMPLER_BIN (the obs-sampler binary for this host) and OBS_DRILL_CUT (the release cut manifest money-check runs
-CoreDump and the order snapshot reader from); without either the run ends INCONCLUSIVE naming it.
+OBS_SAMPLER_BIN (the obs-sampler binary for this host) and OBS_DRILL_CUT (the release cut manifest whose
+tools.core-dump entry is the core-bridge.jar money-check runs both reads from, with its sha256); without either the run ends INCONCLUSIVE naming it.
 """
 import hashlib
 import json
@@ -160,12 +160,12 @@ def money_check_driver(fixture):
     return 'external', PROBE_AERON_DIR
 
 
-def money_check_argv(fixture, point, users):
+def money_check_argv(fixture, point, users, core_bridge_sha256):
     """The money-check command of one quiesce point, as it runs in the probe container."""
     nodes, ports = fixture.m['nodes'], fixture.m['ports']
     mode, aeron_dir = money_check_driver(fixture)
-    return ['python3', '-I', '/data/mc/money_check.py', '--cut', '/data/mc/cut.json',
-            '--artifact-root', '/data/mc/jars', '--core-addresses', ','.join(nodes[f'ae{i}'] for i in range(3)),
+    return ['python3', '-I', '/data/mc/money_check.py', '--core-bridge-jar', '/data/mc/core-bridge.jar',
+            '--core-bridge-sha256', core_bridge_sha256, '--core-addresses', ','.join(nodes[f'ae{i}'] for i in range(3)),
             '--core-port-base', str(ports['ae_base']), '--core-port-stride', '100', '--local-host', nodes['probe'],
             '--driver-mode', mode, *(['--aeron-dir', aeron_dir] if aeron_dir else []),
             '--tool-key-file', '/data/mc/tool.key', '--admin-key-file', '/data/mc/admin.key',
@@ -271,16 +271,17 @@ class ObservationDrill(CriticalPathDrill):
         self.record['sampler'] = {'path': sampler, 'sha256': hashlib.sha256(Path(sampler).read_bytes()).hexdigest()}
         return sampler, json.loads(Path(cut).read_text()), cut
 
-    def stage_money_check(self, cut, cut_path):
-        """money-check, the cut manifest and the three jars it names, in the probe container's /data/mc."""
+    def stage_money_check(self, cut):
+        """money-check and the cut's core-bridge.jar (tools.core-dump: both reads run from it), in the probe container's
+        /data/mc; the jar's sha256 is the cut's, which money-check re-hashes before any read."""
         mc = self.probe_dir / 'mc'
-        (mc / 'jars').mkdir(parents=True, exist_ok=True)
+        mc.mkdir(parents=True, exist_ok=True)
         here = Path(__file__).resolve().parent.parent / 'money-check'
         for name in ('money_check.py', 'core_expected.py'):
             shutil.copyfile(here / name, mc / name)
-        for entry in (cut['tools']['core-dump'], cut['harness']['core_probe'], cut['artifacts']['core-cluster.jar']):
-            shutil.copyfile(entry['path'], mc / 'jars' / Path(entry['path']).name)
-        shutil.copyfile(cut_path, mc / 'cut.json')
+        entry = cut['tools']['core-dump']
+        shutil.copyfile(entry['path'], mc / 'core-bridge.jar')
+        self.core_bridge_sha256 = entry['sha256']
         for name, principal in (('tool.key', 'probe-tool'), ('admin.key', 'probe-admin')):
             path = mc / name
             path.write_text(self.f.keys.credential(principal, 'ae') + '\n')
@@ -342,7 +343,7 @@ class ObservationDrill(CriticalPathDrill):
         """The money history at the core's head, then money-check with the core expected side in the probe container."""
         _, waited = self.wait_for(self.money_history_caught_up, self.o['OBS_DRILL_CATCHUP_S'])
         self.funding_file(point)
-        argv = money_check_argv(self.f, point, self.users())
+        argv = money_check_argv(self.f, point, self.users(), self.core_bridge_sha256)
         mode, aeron_dir = money_check_driver(self.f)
         self.record['money_check_driver'] = {'mode': mode, 'aeron_dir': aeron_dir}
         t0 = time.time()
@@ -442,10 +443,10 @@ class ObservationDrill(CriticalPathDrill):
 
     def run(self):
         f, o = self.f, self.o
-        sampler, cut, cut_path = self.inputs()
+        sampler, cut, _ = self.inputs()
         a, b = self.users()
         self.boot_cps([a, b])
-        self.stage_money_check(cut, cut_path)
+        self.stage_money_check(cut)
         self.calls([money_call(a, 'deposit', smoke_core.QUOTE_ASSET, 1000 * smoke_core.FP, 'fund'),
                     money_call(b, 'deposit', smoke_core.BASE_ASSET, 100 * smoke_core.FP, 'fund')])
         # Q0: after genesis and seeding, before the load

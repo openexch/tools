@@ -11,12 +11,15 @@ Python 3, standard library only.
 
 ## The core expected side
 
-Both sides come from the core, each read by its own process started from the release cut's bytes (re-hashed against the
-cut manifest; `--artifact-root DIR` names the directory the jars were copied to, their names and digests stay the cut's):
+Both sides come from the core, each read by its own process, both from the core's `core-bridge.jar`
+(`--core-bridge-jar`), re-hashed against `--core-bridge-sha256` before any read:
 
-- the ledger: `CoreDump` (the cut's `tools.core-dump` jar) with a TOOL key: balances, per-order holds, the feed markers;
-- the expected holds: the core's own order snapshot for every user, read with an ADMIN key by `CoreProbe order-dump` (the
-  cut's `harness.core_probe` jar on its `core-cluster.jar`).
+- the ledger: `java -jar core-bridge.jar dump` with a TOOL key: balances, per-order holds, the feed markers;
+- the expected holds: the core's own order snapshot for every user, `java -jar core-bridge.jar order-dump` with an ADMIN
+  key.
+
+Both answers are read strictly: a key that is not the program's, a missing key, a value that is not an integer where one
+is due, a second line, or an order count that is not the rows' is an operational error (exit 1), never a judged state.
 
 Stability is defined by content: the tool reads dump, orders, funding, dump, orders, funding and judges only when both
 dumps, both order snapshots and both funding reads are equal (the funding source is read inside the window, so a deposit
@@ -38,7 +41,7 @@ This compares the core with itself and with the tool's own recomputation; it is 
 at a quiesce point. The output says so.
 
 ```bash
-python3 money_check.py --cut /abs/cut-manifest.json --artifact-root /opt/oe/tools \
+python3 -I money-check.pyz --core-bridge-jar /opt/oe/core/core-bridge.jar --core-bridge-sha256 <64 hex> \
     --core-addresses 10.0.0.1,10.0.0.2,10.0.0.3 --core-port-base 9300 --local-host 10.0.0.9 \
     --driver-mode external --aeron-dir /dev/shm/aeron \
     --tool-key-file ~/.oe/tool.key --admin-key-file ~/.oe/admin.key \
@@ -60,12 +63,19 @@ under an earlier mark), or totals exist while the mark is 0. The login of `--mon
 file written from such a history must include the totals in its sums and may carry the mark as `"pruned"`
 (`{"through_seq", "movements", "totals_unknown_through"}`).
 
-Required: `--cut`, `--core-addresses`, `--core-port-base`, `--local-host`, `--driver-mode` (`embedded`,
-or `external` with `--aeron-dir`; the two reads get `COREDUMP_DRIVER_MODE` and `CORE_PROBE_DRIVER_MODE`), the two key
+Required: `--core-bridge-jar` and `--core-bridge-sha256`, `--core-addresses`, `--core-port-base`, `--local-host`, `--driver-mode` (`embedded`,
+or `external` with `--aeron-dir`; both reads get `COREDUMP_DRIVER_MODE`), the two key
 files (`keyId:CLASS:secretHex`, mode 600: a key file readable by others is refused), exactly one funding source, and
 `--core-metrics` (every member's `/metrics`).
 Optional: `--core-port-stride` (100), `--core-timeout` (40 s per read), `--java` and `--jvm-opt` (default: the three
 `--add-opens` options Aeron needs on Java 21), `--psql`. An unknown or abbreviated flag is a usage error, exit 64 (this includes `--store` and the flags of the retired Redis and OMS stack).
+
+Output (`--json`): one object. Every judged sweep (`OK`, `VIOLATED`, `INDETERMINATE`) carries `judged_at`
+(`{"core_journal_seq", "history_head"}`: the core's money journal head, the max over the members' `core_journal_seq`,
+and the money history's head read inside the stable window). When conservation was judged it carries `per_asset`, one
+row per asset in the balances or the funding, sorted: `{"assetId", "total", "deposits", "withdrawals"}` (`total` is
+available + locked over every user); `OK` always has it, non-empty: a core and a history with no asset at all is
+INDETERMINATE ("nothing to judge").
 
 Exit codes in this mode: `0` green (status `OK`: every check was judged and passed), `2` an invariant was violated
 (`VIOLATED`), `3` UNSTABLE through every attempt, `4` INDETERMINATE (nothing violated, and at least one check could not

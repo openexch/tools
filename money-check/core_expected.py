@@ -2,11 +2,14 @@
 """The core expected side of money-check: the ledger and the expected holds both come from the core, so the check runs
 with no OMS.
 
-Two read-only reads, each its own process, each started from the release cut's own bytes (sha256 checked):
+Two read-only reads, each its own process, both from core-bridge.jar (its sha256 checked against the one named):
 
-  ledger   CoreDump (the cut's tools.core-dump jar, a TOOL key): balances, per-order holds, the feed markers.
-  orders   CoreProbe ``order-dump`` (the cut's harness core_probe jar on the cut's core-cluster.jar, an ADMIN key): the
-           core's own order snapshot for every user (RequestOrderSnapshot, userId 0), every page.
+  ledger   ``java -jar core-bridge.jar dump`` (a TOOL key): balances, per-order holds, the feed markers.
+  orders   ``java -jar core-bridge.jar order-dump`` (an ADMIN key): the core's own order snapshot for every user
+           (RequestOrderSnapshot, userId 0), every page.
+
+Both answers are read strictly: a key that is not the program's, a missing key or a value that is not an integer
+where one is due is an operational error, never a judged state.
 
 Stability is defined by content, not by a marker: the tool reads dump, orders, funding, dump, orders, funding and judges
 only when both dumps are equal, both order snapshots are equal and both funding reads are equal (the markers
@@ -48,6 +51,7 @@ anchors on the client's own request log, and it is exact only at a quiesce point
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -59,11 +63,15 @@ STATEMENT = ("money-check compares the core with itself and with its own recompu
 SCALE = 10 ** 8
 TERMINAL = {"FILLED", "CANCELED", "CANCELLED", "REJECTED", "EXPIRED"}
 PRICED = {"LIMIT", "LIMIT_MAKER", "ICEBERG", "STOP_LIMIT"}
-CORE_DUMP_TOOL = "core-dump"
-CORE_DUMP_MAIN = "com.openexchange.core.bridge.CoreDump"
-PROBE_KEY = "core_probe"
-PROBE_MAIN = "CoreProbe"
-CORE_JAR = "core-cluster.jar"
+# The keys of the two programs' answers: exactly these, no more and no fewer
+DUMP_KEYS = {"balances", "holds", "consumePosition", "lastAppliedTradeId"}
+BALANCE_KEYS = {"userId", "assetId", "available", "locked"}
+HOLD_KEYS = {"orderId", "userId", "assetId", "remaining"}
+ORDER_DUMP_KEYS = {"pages", "count", "asOfLogPosition", "orders"}
+ORDER_KEYS = {"order", "user", "market", "status", "side", "type", "tif", "price", "quantity", "filled", "remaining",
+              "stop_price", "display_qty", "expires_at_us", "hold_asset", "hold_amount", "me_order_id", "hidden_qty",
+              "slice_seq", "budget"}
+ORDER_TEXT_KEYS = {"status", "side", "type", "tif"}
 TIMEOUT_TEXT = "CoreDump timeout"
 # The exit codes of a core sweep (1 is the operational error, 64 the usage error, both raised by money_check.py)
 EXIT_OK, EXIT_VIOLATED, EXIT_UNSTABLE, EXIT_INDETERMINATE = 0, 2, 3, 4
@@ -78,48 +86,57 @@ class OperationalError(RuntimeError):
     """Exit 1: the core could not be read (never clean, never broken)."""
 
 
-# --------------------------------------------------------------------------- the cut's bytes
+# --------------------------------------------------------------------------- the programs
+
+SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
+
 
 def _sha(path):
     with open(path, "rb") as fh:
         return hashlib.sha256(fh.read()).hexdigest()
 
 
-def cut_file(cut, what, entry, artifact_root):
-    """The local path of one cut entry, re-hashed against the cut. ``artifact_root`` (the directory the files were
-    copied to, e.g. on the box) replaces the build machine's directory; the file name and the sha256 stay the cut's."""
-    if not isinstance(entry, dict) or not entry.get("path") or not entry.get("sha256"):
-        raise OperationalError(f"the cut {cut.get('cut_id')} names no {what} (path and sha256)")
-    path = os.path.join(artifact_root, os.path.basename(entry["path"])) if artifact_root else entry["path"]
+def bridge_programs(jar, sha256, java=("java", *JVM_FLAGS)):
+    """(dump argv, order-dump argv) of core-bridge.jar at ``jar``, after its bytes hash to ``sha256``; anything missing
+    or other bytes refuse (exit 1)."""
+    if not jar:
+        raise OperationalError("money_check needs --core-bridge-jar: both reads run from core-bridge.jar")
+    if not SHA256_HEX.match(sha256 or ""):
+        raise OperationalError("money_check needs --core-bridge-sha256: the jar's sha256, 64 lowercase hex")
     try:
-        digest = _sha(path)
+        digest = _sha(jar)
     except OSError as e:
-        raise OperationalError(f"{what}: {path} is not readable: {e}")
-    if digest != entry["sha256"]:
-        raise OperationalError(f"{what}: {path} hashes to {digest}, the cut pins {entry['sha256']}")
-    return path
+        raise OperationalError(f"--core-bridge-jar {jar} is not readable: {e}")
+    if digest != sha256:
+        raise OperationalError(f"--core-bridge-jar {jar} hashes to {digest}, not the named {sha256}")
+    return [*java, "-jar", jar, "dump"], [*java, "-jar", jar, "order-dump"]
 
 
-def cut_programs(cut_path, artifact_root=None, java=("java", *JVM_FLAGS)):
-    """(CoreDump argv, CoreProbe argv) from the release cut manifest; anything missing refuses (exit 1)."""
-    if not cut_path:
-        raise OperationalError("money_check needs --cut MANIFEST: CoreDump and the order snapshot reader run from the "
-                               "release cut's jars, never from a default path")
+def _int(v, what):
+    """An integer of a program's answer: a JSON number without a fraction (never a bool, a string or a float)."""
+    if type(v) is not int:
+        raise OperationalError(f"{what} is {v!r}, not an integer")
+    return v
+
+
+def _keys(doc, want, what):
+    if not isinstance(doc, dict):
+        raise OperationalError(f"{what} is not an object")
+    if set(doc) != want:
+        extra, missing = sorted(set(doc) - want), sorted(want - set(doc))
+        raise OperationalError(f"{what} has keys it should not ({extra}) or lacks keys ({missing})")
+    return doc
+
+
+def _one_document(stdout, what):
+    """The one JSON line a program prints: anything else on stdout is not understood."""
+    lines = [l for l in (stdout or "").splitlines() if l.strip()]
+    if len(lines) != 1:
+        raise OperationalError(f"{what} printed {len(lines)} lines, not one JSON document")
     try:
-        with open(cut_path) as fh:
-            cut = json.load(fh)
-    except (OSError, ValueError) as e:
-        raise OperationalError(f"--cut {cut_path}: not a readable cut manifest: {e}")
-    if not isinstance(cut, dict):
-        raise OperationalError(f"--cut {cut_path}: not a cut manifest")
-    dump = (cut.get("tools") or {}).get(CORE_DUMP_TOOL)
-    if isinstance(dump, dict) and dump.get("main") not in (None, CORE_DUMP_MAIN):
-        raise OperationalError(f"--cut {cut_path}: tools.{CORE_DUMP_TOOL}.main is {dump.get('main')!r}, not {CORE_DUMP_MAIN}")
-    dump_jar = cut_file(cut, f"tools.{CORE_DUMP_TOOL} jar", dump, artifact_root)
-    probe_jar = cut_file(cut, f"harness.{PROBE_KEY} jar", (cut.get("harness") or {}).get(PROBE_KEY), artifact_root)
-    core_jar = cut_file(cut, f"artifacts.{CORE_JAR}", (cut.get("artifacts") or {}).get(CORE_JAR), artifact_root)
-    return ([*java, "-cp", dump_jar, CORE_DUMP_MAIN],
-            [*java, "-cp", f"{probe_jar}:{core_jar}", PROBE_MAIN, "order-dump"])
+        return json.loads(lines[0])
+    except ValueError as e:
+        raise OperationalError(f"{what} stdout was not JSON: {e}")
 
 
 def read_key(path, what):
@@ -141,8 +158,8 @@ def read_key(path, what):
 
 # --------------------------------------------------------------------------- the two reads
 
-# The embedded driver directories of the two read programs, by the child's pid (CoreDump, CoreProbe)
-CHILD_DRIVER_DIRS = ("/dev/shm/aeron-aedump-{pid}", "/dev/shm/core-probe-{pid}")
+# The embedded driver directories of the two read programs, by the child's pid (dump, order-dump)
+CHILD_DRIVER_DIRS = ("/dev/shm/aeron-aedump-{pid}", "/dev/shm/aeron-aeorders-{pid}")
 
 
 def run_child(argv, capture_output=True, text=True, timeout=None, env=None):
@@ -185,32 +202,40 @@ class CoreReader:
                                    f"a core leader?) {p.stderr.strip()[-300:]}")
         if p.returncode != 0:
             raise OperationalError(f"CoreDump exited {p.returncode}: {p.stderr.strip()[:400]}")
-        try:
-            doc = json.loads(p.stdout)
-        except ValueError as e:
-            raise OperationalError(f"CoreDump stdout was not JSON: {e}")
-        return {"balances": sorted((int(b["userId"]), int(b["assetId"]), int(b["available"]), int(b["locked"]))
-                                   for b in doc.get("balances", [])),
-                "holds": sorted((int(h["orderId"]), int(h["userId"]), int(h["assetId"]), int(h["remaining"]))
-                                for h in doc.get("holds", [])),
-                "markers": {"consumePosition": doc.get("consumePosition"),
-                            "lastAppliedTradeId": doc.get("lastAppliedTradeId")}}
+        doc = _keys(_one_document(p.stdout, "CoreDump"), DUMP_KEYS, "CoreDump's answer")
+        if not isinstance(doc["balances"], list) or not isinstance(doc["holds"], list):
+            raise OperationalError("CoreDump's balances and holds must be lists")
+        balances = [tuple(_int(_keys(b, BALANCE_KEYS, "a CoreDump balance")[k], f"balance {k}")
+                          for k in ("userId", "assetId", "available", "locked")) for b in doc["balances"]]
+        holds = [tuple(_int(_keys(h, HOLD_KEYS, "a CoreDump hold")[k], f"hold {k}")
+                       for k in ("orderId", "userId", "assetId", "remaining")) for h in doc["holds"]]
+        return {"balances": sorted(balances), "holds": sorted(holds),
+                "markers": {"consumePosition": _int(doc["consumePosition"], "consumePosition"),
+                            "lastAppliedTradeId": _int(doc["lastAppliedTradeId"], "lastAppliedTradeId")}}
 
     def orders(self):
         p = self._proc(self.probe_argv, self.env["probe"])
         if p is None:
             raise OperationalError(f"order snapshot timeout: no answer within --core-timeout {self.timeout} s")
         if p.returncode == 3:
-            raise OperationalError("order snapshot timeout: the reader got no answer before its deadline")
+            raise OperationalError("order snapshot timeout: order-dump got no complete answer before its deadline")
         if p.returncode != 0:
-            raise OperationalError(f"order snapshot reader exited {p.returncode}: {(p.stderr or p.stdout).strip()[-400:]}")
-        lines = [l for l in p.stdout.splitlines() if l.startswith("{")]
-        try:
-            doc = json.loads(lines[-1])
-        except (IndexError, ValueError) as e:
-            raise OperationalError(f"order snapshot answer was not JSON: {e}")
-        if doc.get("outcome") in ("REFUSED", "UNKNOWN") or "orders" not in doc:
-            raise OperationalError(f"order snapshot refused: {json.dumps(doc)[:300]}")
+            # 4: the core refused the snapshot (not an ADMIN key) or answered a value order-dump cannot name
+            raise OperationalError(f"order-dump exited {p.returncode}: {(p.stderr or '').strip()[-400:]}")
+        doc = _keys(_one_document(p.stdout, "order-dump"), ORDER_DUMP_KEYS, "order-dump's answer")
+        for k in ("pages", "count", "asOfLogPosition"):
+            _int(doc[k], f"order-dump {k}")
+        if not isinstance(doc["orders"], list) or doc["count"] != len(doc["orders"]):
+            raise OperationalError(f"order-dump says count {doc['count']} and carries "
+                                   f"{len(doc['orders']) if isinstance(doc['orders'], list) else 'no list of'} orders")
+        for o in doc["orders"]:
+            _keys(o, ORDER_KEYS, "an order-dump order")
+            for k in ORDER_KEYS:
+                if k in ORDER_TEXT_KEYS:
+                    if not isinstance(o[k], str) or not o[k]:
+                        raise OperationalError(f"order {o.get('order')} {k} is {o[k]!r}, not a name")
+                else:
+                    _int(o[k], f"order {o.get('order')} {k}")
         return sorted((json.dumps(o, sort_keys=True) for o in doc["orders"]))
 
 
@@ -428,13 +453,21 @@ def judge(dump, orders, funding, zero_users=(), counters=None):
         per = {}
         for (u, a), (av, lk) in bal.items():
             per[a] = per.get(a, 0) + av + lk
-        drifts = []
+        drifts, per_asset = [], []
         for a in sorted(set(per) | set(dep) | set(wd)):
             exp = dep.get(a, 0) - wd.get(a, 0)
+            per_asset.append({"assetId": a, "total": per.get(a, 0), "deposits": dep.get(a, 0),
+                              "withdrawals": wd.get(a, 0)})
             if per.get(a, 0) != exp:
                 drifts.append(_drift("conservation", userId=None, assetId=a, expected=exp, actual=per.get(a, 0),
                                      gap=per.get(a, 0) - exp))
-        check = {"name": "conservation", "status": "FAIL" if drifts else "PASS", "drifts": drifts}
+        if per_asset:
+            check = {"name": "conservation", "status": "FAIL" if drifts else "PASS", "drifts": drifts,
+                     "per_asset": per_asset}
+        else:
+            # no asset in the core and none in the funding: there is nothing to conserve, and nothing proven
+            check = {"name": "conservation", "status": "INDETERMINATE", "drifts": [],
+                     "reason": "no asset in the core's balances or the money history: nothing to judge"}
         if pruned:
             check["pruned"] = pruned
             check["note"] = (f"{pruned['movements']} deposits and withdrawals at or below journal seq "
@@ -529,6 +562,17 @@ def sweep(reader, funding_source, zero_users=(), counters_source=None, retries=5
     violated = any(c["status"] == "FAIL" for c in checks)
     # Anything that is not PASS or FAIL was not judged: it never reads as OK
     indeterminate = any(c["status"] not in ("PASS", "FAIL") for c in checks)
+    conservation = next(c for c in checks if c["name"] == "conservation")
+    if "per_asset" in conservation:
+        # per asset: the core's total (available + locked over every user) and the money history's deposits and
+        # withdrawals it was judged against; always present when the sweep is OK
+        result["per_asset"] = conservation["per_asset"]
+    core_heads = [v["core_journal_seq"] for v in (counters or {}).values() if "core_journal_seq" in v]
+    history_head = funding[2] if funding is not None else None
+    # the journal position the sweep was judged at: the core's money journal head (max over the members) and the
+    # money history's head read inside the stable window
+    result["judged_at"] = {"core_journal_seq": int(max(core_heads)) if core_heads else None,
+                           "history_head": history_head}
     result.update(status="VIOLATED" if violated else "INDETERMINATE" if indeterminate else "OK", checks=checks, residual_holds=residual, position=dump["markers"],
                   live_orders=n_live, hold_entries=len(dump["holds"]), balance_rows=len(dump["balances"]),
                   accounts=len({b[0] for b in dump["balances"]}), violated=violated,

@@ -1,9 +1,10 @@
-# Publishes market-sim, the order-flow simulator, for the engine hosts: Ubuntu 24.04 on linux/amd64 and linux/arm64.
+# Publishes market-sim, the order-flow simulator, for the engine hosts: Ubuntu 24.04 on linux/amd64 and linux/arm64,
+# and money-check.pyz, the money check (Python 3, standard library only), once for every architecture (goarch all).
 # The package layout, manifest.json and checks are the ones cluster-tools and gateway publish with (.github/scripts/
 # package.py), so the console installs it the same way: it picks the file of its own architecture.
 #
 #   GHCR edge (push to main, workflow_dispatch): ghcr.io/openexch/tools-package:<full sha>, one OCI artifact holding
-#      market-sim-linux-amd64, market-sim-linux-arm64 and manifest.json. Every main commit is published; publishing is
+#      market-sim-linux-amd64, market-sim-linux-arm64, money-check.pyz-linux-all and manifest.json. Every main commit is published; publishing is
 #      not deploying: the console deploys, and its edge channel takes the newest build. A dispatch re-runs a main commit
 #      (input `ref`, default main, resolves to a full sha that must be on main's history; a sha already published is
 #      only verified); `dry_run` builds, tests and packages both architectures into a local OCI layout and pushes nothing.
@@ -49,6 +50,7 @@ jobs:
       version: ${{ steps.r.outputs.version }}
       channel: ${{ steps.r.outputs.channel }}
       arches: ${{ steps.r.outputs.arches }}
+      package_arches: ${{ steps.r.outputs.package_arches }}
       push_ghcr: ${{ steps.r.outputs.push_ghcr }}
       release: ${{ steps.r.outputs.release }}
       built_at: ${{ steps.r.outputs.built_at }}
@@ -106,6 +108,7 @@ jobs:
             echo "version=${VERSION}"
             echo "channel=${CHANNEL}"
             echo 'arches=["arm64","amd64"]'
+            echo 'package_arches=["arm64","amd64","all"]'
             echo "push_ghcr=${PUSH_GHCR}"
             echo "release=${RELEASE}"
             echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -183,16 +186,53 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # One manifest for the whole package (both architectures), then a round trip through a local OCI layout: push, pull,
+  # money-check.pyz: the unit tests, then the zipapp built and started (build_pyz.sh), staged as architecture-neutral.
+  money-check:
+    needs: [resolve]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+
+      - name: Check out the packaging scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: .ci
+          sparse-checkout: .github/scripts
+
+      - name: Test
+        working-directory: money-check
+        run: python3 -m unittest test_money_check
+
+      - name: Build and start
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          money-check/build_pyz.sh dist/money-check.pyz
+
+      - name: Stage the package
+        run: python3 -I .ci/.github/scripts/package.py stage --dist dist --out package --files money-check.pyz --goarch all
+
+      - name: Hand the package to the publishing jobs
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-all
+          path: package/
+          if-no-files-found: error
+          retention-days: 7
+
+  # One manifest for the whole package (both architectures and the architecture-neutral file), then a round trip through a local OCI layout: push, pull,
   # every file and both architectures checked. That proves the packaging on every run, a dry run included.
   package:
-    needs: [resolve, build]
+    needs: [resolve, build, money-check]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       COMPONENT: tools
       SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
-      ARCHES: ${{ needs.resolve.outputs.arches }}
+      ARCHES: ${{ needs.resolve.outputs.package_arches }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -259,7 +299,7 @@ jobs:
     env:
       REPOSITORY: ghcr.io/openexch/tools-package
       SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
-      ARCHES: ${{ needs.resolve.outputs.arches }}
+      ARCHES: ${{ needs.resolve.outputs.package_arches }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -344,7 +384,7 @@ jobs:
             exit 1
           fi
           gh release create "${TAG}" --repo "${GITHUB_REPOSITORY}" --verify-tag --title "${TAG}" \
-            --notes "market-sim built from ${SOURCE_SHA} for linux/amd64 and linux/arm64 (static; Ubuntu 24.04). manifest.json lists every file with its sha256, size and architecture; SHA256SUMS carries the same checksums."
+            --notes "market-sim built from ${SOURCE_SHA} for linux/amd64 and linux/arm64 (static; Ubuntu 24.04), and money-check.pyz (Python 3, every architecture). manifest.json lists every file with its sha256, size and architecture; SHA256SUMS carries the same checksums."
           FILES=$(jq -r '.artifacts[].name' dl/pkg/files/manifest.json)
           for f in ${FILES}; do
             gh release upload "${TAG}" --repo "${GITHUB_REPOSITORY}" "dl/pkg/files/$f"

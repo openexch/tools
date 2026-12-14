@@ -79,11 +79,11 @@ class EmbFixture(ExtFixture):
 
 class MoneyCheckCommand(unittest.TestCase):
     def test_the_driver_mode_is_the_fixtures(self):
-        ext = od.money_check_argv(ExtFixture(), 'Q0', [93001, 93002])
+        ext = od.money_check_argv(ExtFixture(), 'Q0', [93001, 93002], 'a' * 64)
         self.assertEqual(od.money_check_driver(ExtFixture()), ('external', '/dev/shm/probe-aeron'))
         self.assertEqual(ext[ext.index('--driver-mode') + 1], 'external')
         self.assertEqual(ext[ext.index('--aeron-dir') + 1], '/dev/shm/probe-aeron')
-        emb = od.money_check_argv(EmbFixture(), 'Q2', [93001, 93002])
+        emb = od.money_check_argv(EmbFixture(), 'Q2', [93001, 93002], 'a' * 64)
         self.assertEqual(od.money_check_driver(EmbFixture()), ('embedded', None))
         self.assertEqual(emb[emb.index('--driver-mode') + 1], 'embedded')
         self.assertNotIn('--aeron-dir', emb)       # money-check refuses --aeron-dir with embedded
@@ -99,7 +99,7 @@ class MoneyCheckCommand(unittest.TestCase):
         class NoDriver(ExtFixture):
             m = {k: v for k, v in ExtFixture.m.items() if k != 'probe_libs'}
         with self.assertRaisesRegex(Inconclusive, "external driver mode needs the probe's aeronmd"):
-            od.money_check_argv(NoDriver(), 'Q0', [93001, 93002])
+            od.money_check_argv(NoDriver(), 'Q0', [93001, 93002], 'a' * 64)
 
         class Odd(ExtFixture):
             m = dict(ExtFixture.m, engine_driver='shared')
