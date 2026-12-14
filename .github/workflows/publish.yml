@@ -4,8 +4,8 @@
 # package.py), so the console installs it the same way: it picks the file of its own architecture.
 #
 #   GHCR edge (push to main, workflow_dispatch): ghcr.io/openexch/tools-package:<full sha>, one OCI artifact holding
-#      market-sim-linux-amd64, market-sim-linux-arm64, money-check.pyz-linux-all and manifest.json. Every main commit is published; publishing is
-#      not deploying: the console deploys, and its edge channel takes the newest build. A dispatch re-runs a main commit
+#      market-sim-linux-amd64, market-sim-linux-arm64, money-check.pyz-linux-all and manifest.json. Every main commit
+#      is published; publishing is not deploying: the console deploys, and its edge channel takes the newest build. A dispatch re-runs a main commit
 #      (input `ref`, default main, resolves to a full sha that must be on main's history; a sha already published is
 #      only verified); `dry_run` builds, tests and packages both architectures into a local OCI layout and pushes nothing.
 #   Release (vX.Y.Z tag): the same package on GHCR under the tag's sha, and a GitHub Release with every file,
@@ -186,47 +186,34 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # money-check.pyz: the unit tests, then the zipapp built and started (build_pyz.sh), staged as architecture-neutral.
-  money-check:
-    needs: [resolve]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.resolve.outputs.sha }}
-
-      - name: Check out the packaging scripts
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: .ci
-          sparse-checkout: .github/scripts
-
-      - name: Test
+      # money-check.pyz (Python 3, standard library only) is architecture-neutral: built once, on the amd64 leg. The
+      # unit tests, then the zipapp built and started (build_pyz.sh), staged as goarch all.
+      - name: money-check tests
+        if: matrix.arch == 'amd64'
         working-directory: money-check
         run: python3 -m unittest test_money_check
 
-      - name: Build and start
+      - name: money-check.pyz build, start and stage
+        if: matrix.arch == 'amd64'
         run: |
           set -euo pipefail
-          mkdir -p dist
-          money-check/build_pyz.sh dist/money-check.pyz
+          mkdir -p dist-all
+          money-check/build_pyz.sh dist-all/money-check.pyz
+          python3 -I .ci/.github/scripts/package.py stage --dist dist-all --out package-all --files money-check.pyz --goarch all
 
-      - name: Stage the package
-        run: python3 -I .ci/.github/scripts/package.py stage --dist dist --out package --files money-check.pyz --goarch all
-
-      - name: Hand the package to the publishing jobs
+      - name: Hand money-check.pyz to the publishing jobs
+        if: matrix.arch == 'amd64'
         uses: actions/upload-artifact@v4
         with:
           name: package-all
-          path: package/
+          path: package-all/
           if-no-files-found: error
           retention-days: 7
 
   # One manifest for the whole package (both architectures and the architecture-neutral file), then a round trip through a local OCI layout: push, pull,
   # every file and both architectures checked. That proves the packaging on every run, a dry run included.
   package:
-    needs: [resolve, build, money-check]
+    needs: [resolve, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
