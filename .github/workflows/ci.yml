@@ -58,6 +58,8 @@ jobs:
       - name: money-check
         working-directory: money-check
         run: python3 -m unittest test_money_check
+      - name: money-check.pyz builds and starts
+        run: money-check/build_pyz.sh "${RUNNER_TEMP}/money-check.pyz"
       - name: runtime-e2e
         run: python3 -m unittest discover -s runtime-e2e -p 'test_*.py'
 
