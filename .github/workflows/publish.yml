@@ -186,15 +186,33 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      # money-check.pyz (Python 3, standard library only) is architecture-neutral: built once, on the amd64 leg. The
-      # unit tests, then the zipapp built and started (build_pyz.sh), staged as goarch all.
+  # money-check.pyz (Python 3, standard library only) is architecture-neutral: built once, in a job of its own with no Go
+  # toolchain or cache. The unit tests, then the zipapp built and started (build_pyz.sh), staged as goarch all. The
+  # Python minor is pinned: the zipapp's bytes are the same for the same sources only on one Python.
+  money-check:
+    needs: [resolve]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+
+      - name: Check out the packaging scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: .ci
+          sparse-checkout: .github/scripts
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
       - name: money-check tests
-        if: matrix.arch == 'amd64'
         working-directory: money-check
         run: python3 -m unittest test_money_check
 
       - name: money-check.pyz build, start and stage
-        if: matrix.arch == 'amd64'
         run: |
           set -euo pipefail
           mkdir -p dist-all
@@ -202,7 +220,6 @@ jobs:
           python3 -I .ci/.github/scripts/package.py stage --dist dist-all --out package-all --files money-check.pyz --goarch all
 
       - name: Hand money-check.pyz to the publishing jobs
-        if: matrix.arch == 'amd64'
         uses: actions/upload-artifact@v4
         with:
           name: package-all
@@ -213,7 +230,7 @@ jobs:
   # One manifest for the whole package (both architectures and the architecture-neutral file), then a round trip through a local OCI layout: push, pull,
   # every file and both architectures checked. That proves the packaging on every run, a dry run included.
   package:
-    needs: [resolve, build]
+    needs: [resolve, build, money-check]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:

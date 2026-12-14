@@ -116,6 +116,7 @@ class CoreBridgeProgram(unittest.TestCase):
         import hashlib
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = self.tmp.name
+        self.private = tempfile.mkdtemp(dir=self.dir)   # mkdtemp: 0700
         self.jar = os.path.join(self.dir, "core-bridge.jar")
         with open(self.jar, "wb") as fh:
             fh.write(b"core-bridge")
@@ -124,26 +125,45 @@ class CoreBridgeProgram(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_both_reads_are_the_jar_subcommands(self):
-        dump, orders = core_expected.bridge_programs(self.jar, self.sha, java=("java",))
-        self.assertEqual(dump, ["java", "-jar", self.jar, "dump"])
-        self.assertEqual(orders, ["java", "-jar", self.jar, "order-dump"])
-        dump, _ = core_expected.bridge_programs(self.jar, self.sha)
+    def test_both_reads_are_the_jar_subcommands_of_a_private_copy(self):
+        dump, orders = core_expected.bridge_programs(self.jar, self.sha, self.private, java=("java",))
+        copy = os.path.join(self.private, "core-bridge.jar")
+        self.assertEqual(dump, ["java", "-jar", copy, "dump"])
+        self.assertEqual(orders, ["java", "-jar", copy, "order-dump"])
+        self.assertEqual(os.stat(copy).st_mode & 0o777, 0o600)
+        with open(copy, "rb") as fh:
+            self.assertEqual(fh.read(), b"core-bridge")
+        os.unlink(copy)
+        dump, _ = core_expected.bridge_programs(self.jar, self.sha, self.private)
         self.assertEqual(dump[:2], ["java", "--add-opens"])
+
+    def test_a_jar_swapped_after_the_hash_never_runs(self):
+        # the reads run the copy that was hashed: other bytes at the named path afterwards change nothing
+        dump, _ = core_expected.bridge_programs(self.jar, self.sha, self.private, java=("java",))
+        with open(self.jar, "wb") as fh:
+            fh.write(b"evil")
+        self.assertNotEqual(dump[2], self.jar)
+        with open(dump[2], "rb") as fh:
+            self.assertEqual(fh.read(), b"core-bridge")
+
+    def test_the_copy_goes_only_to_a_private_directory(self):
+        os.chmod(self.private, 0o755)
+        with self.assertRaisesRegex(core_expected.OperationalError, "not a 0700 directory"):
+            core_expected.bridge_programs(self.jar, self.sha, self.private)
 
     def test_no_jar_no_digest_or_other_bytes_refuse(self):
         E = core_expected.OperationalError
         with self.assertRaisesRegex(E, "needs --core-bridge-jar"):
-            core_expected.bridge_programs(None, self.sha)
+            core_expected.bridge_programs(None, self.sha, self.private)
         for bad in (None, "", self.sha.upper(), self.sha[:-1], self.sha + "0"):
             with self.subTest(sha=bad), self.assertRaisesRegex(E, "needs --core-bridge-sha256"):
-                core_expected.bridge_programs(self.jar, bad)
-        with self.assertRaisesRegex(E, "is not readable"):
-            core_expected.bridge_programs(os.path.join(self.dir, "missing.jar"), self.sha)
+                core_expected.bridge_programs(self.jar, bad, self.private)
+        with self.assertRaisesRegex(E, "could not be copied"):
+            core_expected.bridge_programs(os.path.join(self.dir, "missing.jar"), self.sha, self.private)
         with open(self.jar, "ab") as fh:
             fh.write(b"x")
         with self.assertRaisesRegex(E, "hashes to .* not the named"):
-            core_expected.bridge_programs(self.jar, self.sha)
+            core_expected.bridge_programs(self.jar, self.sha, self.private)
 
     def test_key_files_must_be_private(self):
         path = os.path.join(self.dir, "admin.key")
@@ -212,7 +232,7 @@ class FakeCore:
 ENV = {"common": {}, "dump": {}, "probe": {}}
 CLEAN = (dump_doc([(1, 0, 900 * M, 100 * M), (2, 1, 5 * M, 5 * M)], [(11, 1, 0, 100 * M), (12, 2, 1, 5 * M)]),
          [order(11, 1, "BUY", 10 * M, 10 * M), order(12, 2, "SELL", 20 * M, 5 * M)])
-FUNDING = lambda: ({0: 1000 * M, 1: 10 * M}, {}, None)
+FUNDING = lambda: ({0: 1000 * M, 1: 10 * M}, {}, 9)
 COUNTERS = lambda: {"m0": {"core_pending_commands": 0, "core_release_backlog": 0, "core_journal_seq": 9}}
 
 
@@ -299,7 +319,7 @@ class CoreExpectedSide(unittest.TestCase):
 
     def test_a_live_hold_that_differs_from_the_recomputation(self):
         d = dump_doc([(1, 0, 900 * M, 101 * M), (2, 1, 5 * M, 5 * M)], [(11, 1, 0, 101 * M), (12, 2, 1, 5 * M)])
-        result, code, _ = sweep(FakeCore([(d, CLEAN[1])]), funding=lambda: ({0: 1001 * M, 1: 10 * M}, {}, None))
+        result, code, _ = sweep(FakeCore([(d, CLEAN[1])]), funding=lambda: ({0: 1001 * M, 1: 10 * M}, {}, 9))
         self.assertEqual(code, 2)
         names = {c["name"]: c["status"] for c in result["checks"]}
         self.assertEqual(names["order_holds"], "FAIL")
@@ -309,14 +329,14 @@ class CoreExpectedSide(unittest.TestCase):
         # BUY 10 @ 10, 4 filled at 9: the core holds 100 - 36 = 64 > 10 x 6 = 60 (price improvement held to the end)
         o = order(11, 1, "BUY", 10 * M, 10 * M, filled=4 * M, status="PARTIALLY_FILLED")
         d = dump_doc([(1, 0, 900 * M, 64 * M), (1, 1, 4 * M, 0)], [(11, 1, 0, 64 * M)])
-        result, code, _ = sweep(FakeCore([(d, [o])]), funding=lambda: ({0: 964 * M, 1: 4 * M}, {}, None))
+        result, code, _ = sweep(FakeCore([(d, [o])]), funding=lambda: ({0: 964 * M, 1: 4 * M}, {}, 9))
         self.assertEqual(code, 0, json.dumps(result["checks"]))
         d2 = dump_doc([(1, 0, 900 * M, 59 * M), (1, 1, 4 * M, 0)], [(11, 1, 0, 59 * M)])
-        _, code, _ = sweep(FakeCore([(d2, [o])]), funding=lambda: ({0: 959 * M, 1: 4 * M}, {}, None))
+        _, code, _ = sweep(FakeCore([(d2, [o])]), funding=lambda: ({0: 959 * M, 1: 4 * M}, {}, 9))
         self.assertEqual(code, 2)   # below price x remaining: under-collateralized
 
     def test_conservation_against_the_money_history(self):
-        _, code, _ = sweep(FakeCore([CLEAN]), funding=lambda: ({0: 1000 * M, 1: 10 * M}, {0: 1 * M}, None))
+        _, code, _ = sweep(FakeCore([CLEAN]), funding=lambda: ({0: 1000 * M, 1: 10 * M}, {0: 1 * M}, 9))
         self.assertEqual(code, 2)
 
     def test_a_money_history_behind_the_core_is_not_judged(self):
@@ -374,7 +394,7 @@ class CoreExpectedSide(unittest.TestCase):
     def test_live_traffic_is_unstable_then_stable(self):
         moving = [(dump_doc([(1, 0, 900 * M - i, 100 * M)], [(11, 1, 0, 100 * M)]), CLEAN[1][:1]) for i in range(5)]
         still = [(dump_doc([(1, 0, 900 * M, 100 * M)], [(11, 1, 0, 100 * M)]), CLEAN[1][:1])]
-        result, code, logs = sweep(FakeCore(moving + still * 10), funding=lambda: ({0: 1000 * M}, {}, None), retries=5)
+        result, code, logs = sweep(FakeCore(moving + still * 10), funding=lambda: ({0: 1000 * M}, {}, 9), retries=5)
         unstable = [l for l in logs if l.startswith("UNSTABLE")]
         self.assertGreaterEqual(len(unstable), 2, logs)
         self.assertEqual((code, result["status"]), (0, "OK"))
@@ -382,7 +402,7 @@ class CoreExpectedSide(unittest.TestCase):
 
     def test_unstable_to_the_end_exits_3(self):
         moving = [(dump_doc([(1, 0, i, 0)], []), []) for i in range(100)]
-        result, code, logs = sweep(FakeCore(moving), funding=lambda: ({}, {}, None), retries=3)
+        result, code, logs = sweep(FakeCore(moving), funding=lambda: ({}, {}, 9), retries=3)
         self.assertEqual((code, result["status"], len(logs)), (3, "UNSTABLE", 3))
 
     def test_coredump_exit_3_is_an_operational_error_never_unstable(self):
@@ -409,7 +429,7 @@ class CoreExpectedSide(unittest.TestCase):
                          os.path.join(tmp.name, "missing.jar"), "--core-bridge-sha256", "a" * 64,
                          "--core-metrics", "http://127.0.0.1:9/metrics"])
         self.assertEqual(code, 1)
-        self.assertIn("is not readable", err.getvalue())
+        self.assertIn("could not be copied", err.getvalue())
         guard_clean_is_not_unreachable(code)
         self.assertIn("operational error", err.getvalue())
 
@@ -523,6 +543,38 @@ class StrictAnswers(unittest.TestCase):
             self.read(orders_rc=4)
 
 
+    def _orders(self, orders):
+        core = FakeCore([(CLEAN[0], orders)])
+        return sweep(core)
+
+    def test_names_outside_the_core_schema_refuse(self):
+        # S2: a type, status, side or tif the schema does not name is refused, never read as the nearest kind
+        for k, v in (("type", "PEGGED"), ("status", "WHATEVER"), ("side", "sell"), ("tif", "DAY"), ("status", "CANCELED")):
+            with self.subTest(k=k, v=v):
+                o = [dict(CLEAN[1][0], **{k: v}), CLEAN[1][1]]
+                with self.assertRaisesRegex(core_expected.OperationalError, "not one of the core schema's names"):
+                    self._orders(o)
+
+    def test_repeated_rows_refuse(self):
+        # S3: an order, a balance or a hold named twice in one read refuses
+        with self.assertRaisesRegex(core_expected.OperationalError, "order-dump order 11 appears twice"):
+            self._orders(CLEAN[1] + [CLEAN[1][0]])
+        d = dump_doc([(1, 0, 900 * M, 100 * M), (1, 0, 900 * M, 100 * M)], [])
+        with self.assertRaisesRegex(core_expected.OperationalError, "balance .* appears twice"):
+            sweep(FakeCore([(d, [])]))
+        d = dump_doc([(1, 0, 900 * M, 100 * M)], [(11, 1, 0, 50 * M), (11, 1, 0, 50 * M)])
+        with self.assertRaisesRegex(core_expected.OperationalError, "hold .* appears twice"):
+            sweep(FakeCore([(d, [])]))
+
+    def test_a_key_named_twice_refuses(self):
+        d, o = CLEAN
+        raw = json.dumps(d)[:-1] + ', "holds": []}'
+        run = lambda argv, **kw: Proc(0, raw if argv[-1] == "dump" else json.dumps(
+            {"pages": 1, "count": len(o), "asOfLogPosition": 1, "orders": o}))
+        rd = core_expected.CoreReader(["j", "dump"], ["j", "order-dump"], ENV, 5, run=run)
+        with self.assertRaisesRegex(core_expected.OperationalError, "appears twice"):
+            rd.dump()
+
 class VerdictNumbers(unittest.TestCase):
     """A judged sweep carries the numbers it was judged on: per asset the core's total and the money history's
     deposits and withdrawals, and the journal position (the core's money journal head, the history head)."""
@@ -548,11 +600,66 @@ class VerdictNumbers(unittest.TestCase):
         conservation = next(c for c in result["checks"] if c["name"] == "conservation")
         self.assertIn("nothing to judge", conservation["reason"])
 
-    def test_a_history_behind_the_core_has_no_per_asset(self):
+    def test_a_history_behind_the_core_carries_its_numbers_and_is_not_judged(self):
+        # A4: per_asset on every judged sweep; behind the core the numbers are shown and conservation is not judged
         result, code, _ = sweep(FakeCore([CLEAN]), funding=lambda: ({0: 1000 * M, 1: 10 * M}, {}, 8))
         self.assertEqual((code, result["status"]), (4, "INDETERMINATE"))
-        self.assertNotIn("per_asset", result)
+        self.assertEqual([r["assetId"] for r in result["per_asset"]], [0, 1])
         self.assertEqual(result["judged_at"], {"core_journal_seq": 9, "history_head": 8})
+
+    def test_totals_beyond_2_63_are_exact(self):
+        big = 2 ** 63 - 1
+        d = dump_doc([(1, 0, big, 0), (2, 0, big, 0)], [])
+        ok, code, _ = sweep(FakeCore([(d, [])]), funding=lambda: ({0: 2 * big}, {}, 9))
+        self.assertEqual((code, ok["per_asset"][0]["total"]), (0, 2 * big))
+        for dep in (2 * big - 1, 2 * big - 2 ** 64):   # one off, and a 2^64 wrap, both differ
+            with self.subTest(dep=dep):
+                self.assertEqual(sweep(FakeCore([(d, [])]), funding=lambda: ({0: dep}, {}, 9))[1], 2)
+
+    def test_an_asset_on_one_side_only_differs(self):
+        self.assertEqual(sweep(FakeCore([CLEAN]), funding=lambda: ({0: 1000 * M, 1: 10 * M, 7: 1}, {}, 9))[1], 2)
+        self.assertEqual(sweep(FakeCore([CLEAN]), funding=lambda: ({0: 1000 * M}, {}, 9))[1], 2)
+
+    def test_the_numbers_are_the_judged_attempts(self):
+        # attempt 1 unstable with other funding, attempt 2 stable: per_asset and judged_at are attempt 2's
+        calls = iter([({0: 1, 1: 1}, {}, 7), ({0: 2, 1: 2}, {}, 8), ({0: 1000 * M, 1: 10 * M}, {}, 9),
+                      ({0: 1000 * M, 1: 10 * M}, {}, 9)])
+        r, code, _ = sweep(FakeCore([CLEAN]), funding=lambda: next(calls))
+        self.assertEqual(code, 0)
+        self.assertEqual(r["judged_at"], {"core_journal_seq": 9, "history_head": 9})
+        self.assertEqual(r["per_asset"][0]["deposits"], 1000 * M)
+
+    def test_ok_needs_an_integer_history_head(self):
+        # B1: a funding without its head is never OK, whatever else holds
+        for head in (None, 9.0, "9", True):
+            with self.subTest(head=head):
+                result, code, _ = sweep(FakeCore([CLEAN]), funding=lambda: ({0: 1000 * M, 1: 10 * M}, {}, head))
+                self.assertEqual((code, result["status"]), (4, "INDETERMINATE"))
+                self.assertIsNone(result["judged_at"]["history_head"])
+                cons = next(c for c in result["checks"] if c["name"] == "conservation")
+                self.assertIn("no money history head", cons["reason"])
+
+    def test_every_member_must_report_an_integer_journal_head(self):
+        # S4: a member without core_journal_seq, or with one that is not an integer, leaves the head unknown
+        ok = {"core_pending_commands": 0, "core_release_backlog": 0, "core_journal_seq": 9}
+        for m1 in ({"core_pending_commands": 0, "core_release_backlog": 0},
+                   dict(ok, core_journal_seq=9.0), dict(ok, core_journal_seq=float("nan")), dict(ok, core_journal_seq=True)):
+            with self.subTest(m1=m1):
+                result, code, _ = sweep(FakeCore([CLEAN]), funding=lambda: ({0: 1000 * M, 1: 10 * M}, {}, 9),
+                                        counters_source=lambda: {"m0": dict(ok), "m1": m1})
+                self.assertEqual((code, result["status"]), (4, "INDETERMINATE"))
+                self.assertIsNone(result["judged_at"]["core_journal_seq"])
+                cons = next(c for c in result["checks"] if c["name"] == "conservation")
+                self.assertIn("m1", cons["reason"])
+
+    def test_the_metrics_text_is_read_as_integers_only(self):
+        text = "# HELP x\ncore_pending_commands 0\ncore_release_backlog 0\ncore_journal_seq 12\n"
+        self.assertEqual(core_expected.counters_of(text),
+                         {"core_pending_commands": 0, "core_release_backlog": 0, "core_journal_seq": 12})
+        for bad in ("core_journal_seq 12.0", "core_journal_seq NaN", "core_journal_seq 1e3",
+                    "core_journal_seq 12\ncore_journal_seq 13"):
+            with self.subTest(bad=bad):
+                self.assertNotIn("core_journal_seq", core_expected.counters_of("core_pending_commands 0\n" + bad + "\n"))
 
 
 class FakePsql:
@@ -659,18 +766,33 @@ class PrunedMoneyHistory(unittest.TestCase):
         try:
             path = os.path.join(d, "funding.json")
             with open(path, "w") as fh:
-                json.dump({"0": {"deposits": 1000 * M, "withdrawals": 0}, "1": {"deposits": 10 * M},
+                json.dump({"head": 9, "0": {"deposits": 1000 * M, "withdrawals": 0}, "1": {"deposits": 10 * M, "withdrawals": 0},
                            "pruned": {"through_seq": 5, "movements": 4, "totals_unknown_through": 5}}, fh)
             funding = core_expected.funding_from_file(path)
-            self.assertEqual(funding[:3], ({0: 1000 * M, 1: 10 * M}, {0: 0, 1: 0}, None))
+            self.assertEqual(funding[:3], ({0: 1000 * M, 1: 10 * M}, {0: 0, 1: 0}, 9))
             result, code, _ = sweep(FakeCore([CLEAN]), funding=lambda: funding)
             self.assertEqual(code, 4)       # totals unknown: not judged
             with open(path, "w") as fh:
-                json.dump({"0": {"deposits": 1000 * M}, "1": {"deposits": 10 * M}}, fh)
+                json.dump({"head": 9, "0": {"deposits": 1000 * M, "withdrawals": 0},
+                           "1": {"deposits": 10 * M, "withdrawals": 0}}, fh)
             self.assertEqual(sweep(FakeCore([CLEAN]), funding=lambda: core_expected.funding_from_file(path))[1], 0)
             with open(path, "w") as fh:
-                json.dump({"0": {"deposits": 1}, "pruned": {"through_seq": 5}}, fh)
+                json.dump({"head": 9, "0": {"deposits": 1, "withdrawals": 0}, "pruned": {"through_seq": 5}}, fh)
             with self.assertRaises(core_expected.OperationalError):
+                core_expected.funding_from_file(path)
+            # a funding file without its head, or with a head that is not an integer, is refused (exit 1)
+            for doc in ({"0": {"deposits": 1, "withdrawals": 0}}, {"head": None, "0": {"deposits": 1, "withdrawals": 0}},
+                        {"head": 9.0, "0": {"deposits": 1, "withdrawals": 0}}, {"head": True},
+                        {"head": 9, "0": {"deposits": 1}}, {"head": 9, "0": {"deposits": 1, "withdrawals": 0, "x": 1}},
+                        {"head": 9, "x": {"deposits": 1, "withdrawals": 0}}):
+                with self.subTest(doc=doc):
+                    with open(path, "w") as fh:
+                        json.dump(doc, fh)
+                    with self.assertRaises(core_expected.OperationalError):
+                        core_expected.funding_from_file(path)
+            with open(path, "w") as fh:
+                fh.write('{"head": 9, "head": 12, "0": {"deposits": 1, "withdrawals": 0}}')
+            with self.assertRaisesRegex(core_expected.OperationalError, "appears twice"):
                 core_expected.funding_from_file(path)
         finally:
             shutil.rmtree(d)

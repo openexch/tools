@@ -22,6 +22,7 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import core_expected  # noqa: E402
@@ -113,7 +114,13 @@ def print_core(result):
 
 def core_main(args):
     """One sweep with the core's own expected side. Exit 0 green, 2 violated, 3 unstable, 4 indeterminate (a check was
-    not judged), 1 operational."""
+    not judged), 1 operational. The jar is copied into a private directory (0700) and the copy is what runs; the
+    directory goes when the sweep ends."""
+    with tempfile.TemporaryDirectory(prefix="money-check-") as private:
+        return _core_main(args, private)
+
+
+def _core_main(args, private):
     try:
         urls = [u.strip() for u in (args.core_metrics or "").split(",") if u.strip()]
         if not urls:
@@ -122,7 +129,7 @@ def core_main(args):
         tool_key = core_expected.read_key(args.tool_key_file, "--tool-key-file")
         admin_key = core_expected.read_key(args.admin_key_file, "--admin-key-file")
         java = [args.java, *(core_expected.JVM_FLAGS if args.jvm_opt is None else args.jvm_opt)]
-        dump_argv, probe_argv = core_expected.bridge_programs(args.core_bridge_jar, args.core_bridge_sha256, java)
+        dump_argv, probe_argv = core_expected.bridge_programs(args.core_bridge_jar, args.core_bridge_sha256, private, java)
         env = core_env(args, tool_key, admin_key)
         if bool(args.money_history_dsn) == bool(args.funding_file):
             raise core_expected.OperationalError("money_check needs exactly one funding source: --money-history-dsn or "

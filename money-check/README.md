@@ -29,8 +29,9 @@ again after `--stable-wait-ms` (default 1000, `MONEY_CHECK_STABLE_WAIT_MS`), up 
 
 The invariants, exact for every user: conservation per asset against the core's own deposits and withdrawals (the money
 history, `--money-history-dsn`, or `--funding-file` written from it; the money history is judged only when it is at the
-core's money journal head, `core_journal_seq` of `--core-metrics`: behind the head, or with no head read, conservation
-is INDETERMINATE; a funding file carries no journal position, the caller answers for its instant; see "A money
+core's money journal head, `core_journal_seq` of `--core-metrics`, an integer on every member: behind the head, or
+with no head read on any member, conservation is INDETERMINATE; a funding file carries the history's journal head it
+was read at as `"head"` and is refused without it; see "A money
 history cut by age retention" below); locked equals the sum of holds; every hold belongs to a live order (else a
 `residual hold: user <u> asset <a> <amount>`); every live order's hold equals the value recomputed from its fields (SELL
 remaining; an unfilled priced BUY price x remaining; a partly filled BUY at least price x remaining and at most its hold
@@ -60,8 +61,15 @@ nothing computed from what is left would be exact. So is a mark or totals that d
 statement: the first stored journal seq is not the mark plus one (rows missing above the mark, or a history rebuilt
 under an earlier mark), or totals exist while the mark is 0. The login of `--money-history-dsn` needs SELECT on `money_journal`,
 `money_journal_pruned` and `money_journal_pruned_totals` (a schema without the last two is read as before). A funding
-file written from such a history must include the totals in its sums and may carry the mark as `"pruned"`
-(`{"through_seq", "movements", "totals_unknown_through"}`).
+file is `{"head": <journal seq>, "<assetId>": {"deposits": n, "withdrawals": n}, ...}`; written from such a history it
+must include the totals in its sums and may carry the mark as `"pruned"` (`{"through_seq", "movements",
+"totals_unknown_through"}`). Any other key, a missing field or a number that is not an integer refuses it (exit 1).
+
+The answers are read strictly: each program prints one JSON document with exactly its keys (a key named twice in one
+object refuses); every number is an integer; an order's `status`, `side`, `type` and `tif` are names of the core's
+schema; an order, a balance (user, asset) or a hold (order, user, asset) named twice refuses. Each is an operational
+error (exit 1), never a guess. The jar is copied into a private directory (0700, the copy 0600) and hashed there, and
+the copy is what both reads run.
 
 Required: `--core-bridge-jar` and `--core-bridge-sha256`, `--core-addresses`, `--core-port-base`, `--local-host`, `--driver-mode` (`embedded`,
 or `external` with `--aeron-dir`; both reads get `COREDUMP_DRIVER_MODE`), the two key
@@ -72,10 +80,11 @@ Optional: `--core-port-stride` (100), `--core-timeout` (40 s per read), `--java`
 
 Output (`--json`): one object. Every judged sweep (`OK`, `VIOLATED`, `INDETERMINATE`) carries `judged_at`
 (`{"core_journal_seq", "history_head"}`: the core's money journal head, the max over the members' `core_journal_seq`,
-and the money history's head read inside the stable window). When conservation was judged it carries `per_asset`, one
+and the money history's head read inside the stable window; `null` where one was not read). It carries `per_asset`, one
 row per asset in the balances or the funding, sorted: `{"assetId", "total", "deposits", "withdrawals"}` (`total` is
-available + locked over every user); `OK` always has it, non-empty: a core and a history with no asset at all is
-INDETERMINATE ("nothing to judge").
+available + locked over every user), also when conservation could not be judged (the numbers are shown, not judged);
+`OK` always has it, non-empty: a core and a history with no asset at all is INDETERMINATE ("nothing to judge"). `OK`
+requires both heads to be integers and `history_head >= core_journal_seq`.
 
 Exit codes in this mode: `0` green (status `OK`: every check was judged and passed), `2` an invariant was violated
 (`VIOLATED`), `3` UNSTABLE through every attempt, `4` INDETERMINATE (nothing violated, and at least one check could not

@@ -61,7 +61,13 @@ import urllib.request
 STATEMENT = ("money-check compares the core with itself and with its own recomputation of each hold; it is not the "
              "fixture oracle (which anchors on the client's request log) and it is exact only at a quiesce point")
 SCALE = 10 ** 8
-TERMINAL = {"FILLED", "CANCELED", "CANCELLED", "REJECTED", "EXPIRED"}
+# The names order-dump prints are the core schema's (money-schema.xml); any other name is refused, never guessed
+ORDER_STATUSES = {"NEW", "PARTIALLY_FILLED", "FILLED", "CANCELLED", "REJECTED", "EXPIRED", "PENDING_NEW",
+                  "PENDING_TRIGGER", "PENDING_CANCEL", "PENDING_REPLACE"}
+ORDER_SIDES = {"BUY", "SELL"}
+ORDER_TYPES = {"LIMIT", "MARKET", "LIMIT_MAKER", "STOP_LOSS", "STOP_LIMIT", "TRAILING_STOP", "ICEBERG"}
+ORDER_TIFS = {"GTC", "IOC", "FOK", "GTD"}
+TERMINAL = {"FILLED", "CANCELLED", "REJECTED", "EXPIRED"}
 PRICED = {"LIMIT", "LIMIT_MAKER", "ICEBERG", "STOP_LIMIT"}
 # The keys of the two programs' answers: exactly these, no more and no fewer
 DUMP_KEYS = {"balances", "holds", "consumePosition", "lastAppliedTradeId"}
@@ -71,7 +77,7 @@ ORDER_DUMP_KEYS = {"pages", "count", "asOfLogPosition", "orders"}
 ORDER_KEYS = {"order", "user", "market", "status", "side", "type", "tif", "price", "quantity", "filled", "remaining",
               "stop_price", "display_qty", "expires_at_us", "hold_asset", "hold_amount", "me_order_id", "hidden_qty",
               "slice_seq", "budget"}
-ORDER_TEXT_KEYS = {"status", "side", "type", "tif"}
+ORDER_NAMES = {"status": ORDER_STATUSES, "side": ORDER_SIDES, "type": ORDER_TYPES, "tif": ORDER_TIFS}
 TIMEOUT_TEXT = "CoreDump timeout"
 # The exit codes of a core sweep (1 is the operational error, 64 the usage error, both raised by money_check.py)
 EXIT_OK, EXIT_VIOLATED, EXIT_UNSTABLE, EXIT_INDETERMINATE = 0, 2, 3, 4
@@ -91,25 +97,42 @@ class OperationalError(RuntimeError):
 SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 
 
-def _sha(path):
-    with open(path, "rb") as fh:
-        return hashlib.sha256(fh.read()).hexdigest()
+def _private_copy(src, workdir):
+    """Copies src into workdir (a 0700 directory of this user) as a new 0600 file and answers (path, sha256 of the
+    bytes copied): the copy is what runs, so a file swapped at src after the hash never does."""
+    st = os.lstat(workdir)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o700:
+        raise OperationalError(f"{workdir} is not a 0700 directory of this user")
+    dst = os.path.join(workdir, "core-bridge.jar")
+    h = hashlib.sha256()
+    with open(src, "rb") as fin:
+        fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as fout:
+                for chunk in iter(lambda: fin.read(1 << 20), b""):
+                    h.update(chunk)
+                    fout.write(chunk)
+        except BaseException:
+            os.unlink(dst)
+            raise
+    return dst, h.hexdigest()
 
 
-def bridge_programs(jar, sha256, java=("java", *JVM_FLAGS)):
-    """(dump argv, order-dump argv) of core-bridge.jar at ``jar``, after its bytes hash to ``sha256``; anything missing
-    or other bytes refuse (exit 1)."""
+def bridge_programs(jar, sha256, workdir, java=("java", *JVM_FLAGS)):
+    """(dump argv, order-dump argv) of a private copy of core-bridge.jar at ``jar`` in ``workdir`` (0700), after the
+    copy's bytes hash to ``sha256``; anything missing or other bytes refuse (exit 1). Both reads run the copy."""
     if not jar:
         raise OperationalError("money_check needs --core-bridge-jar: both reads run from core-bridge.jar")
     if not SHA256_HEX.match(sha256 or ""):
         raise OperationalError("money_check needs --core-bridge-sha256: the jar's sha256, 64 lowercase hex")
     try:
-        digest = _sha(jar)
+        copy, digest = _private_copy(jar, workdir)
     except OSError as e:
-        raise OperationalError(f"--core-bridge-jar {jar} is not readable: {e}")
+        raise OperationalError(f"--core-bridge-jar {jar} could not be copied: {e}")
     if digest != sha256:
+        os.unlink(copy)
         raise OperationalError(f"--core-bridge-jar {jar} hashes to {digest}, not the named {sha256}")
-    return [*java, "-jar", jar, "dump"], [*java, "-jar", jar, "order-dump"]
+    return [*java, "-jar", copy, "dump"], [*java, "-jar", copy, "order-dump"]
 
 
 def _int(v, what):
@@ -128,15 +151,41 @@ def _keys(doc, want, what):
     return doc
 
 
+def _unique_keys(pairs):
+    """object_pairs_hook: an object naming a key twice is refused (which value is meant is not known)."""
+    seen = {}
+    for k, v in pairs:
+        if k in seen:
+            raise ValueError(f"the key {k!r} appears twice in one object")
+        seen[k] = v
+    return seen
+
+
+def strict_json(text):
+    """json.loads with duplicate keys refused."""
+    return json.loads(text, object_pairs_hook=_unique_keys)
+
+
 def _one_document(stdout, what):
     """The one JSON line a program prints: anything else on stdout is not understood."""
     lines = [l for l in (stdout or "").splitlines() if l.strip()]
     if len(lines) != 1:
         raise OperationalError(f"{what} printed {len(lines)} lines, not one JSON document")
     try:
-        return json.loads(lines[0])
+        return strict_json(lines[0])
     except ValueError as e:
         raise OperationalError(f"{what} stdout was not JSON: {e}")
+
+
+def _no_repeats(rows, key, what):
+    """Refuses rows that repeat a key: the dump names each once, so a repeat is a read that cannot be trusted."""
+    seen = set()
+    for r in rows:
+        k = key(r)
+        if k in seen:
+            raise OperationalError(f"{what} {k} appears twice in one read")
+        seen.add(k)
+    return rows
 
 
 def read_key(path, what):
@@ -209,6 +258,8 @@ class CoreReader:
                           for k in ("userId", "assetId", "available", "locked")) for b in doc["balances"]]
         holds = [tuple(_int(_keys(h, HOLD_KEYS, "a CoreDump hold")[k], f"hold {k}")
                        for k in ("orderId", "userId", "assetId", "remaining")) for h in doc["holds"]]
+        _no_repeats(balances, lambda b: (b[0], b[1]), "CoreDump balance (user, asset)")
+        _no_repeats(holds, lambda h: (h[0], h[1], h[2]), "CoreDump hold (order, user, asset)")
         return {"balances": sorted(balances), "holds": sorted(holds),
                 "markers": {"consumePosition": _int(doc["consumePosition"], "consumePosition"),
                             "lastAppliedTradeId": _int(doc["lastAppliedTradeId"], "lastAppliedTradeId")}}
@@ -231,11 +282,13 @@ class CoreReader:
         for o in doc["orders"]:
             _keys(o, ORDER_KEYS, "an order-dump order")
             for k in ORDER_KEYS:
-                if k in ORDER_TEXT_KEYS:
-                    if not isinstance(o[k], str) or not o[k]:
-                        raise OperationalError(f"order {o.get('order')} {k} is {o[k]!r}, not a name")
+                if k in ORDER_NAMES:
+                    if not isinstance(o[k], str) or o[k] not in ORDER_NAMES[k]:
+                        raise OperationalError(f"order {o.get('order')} {k} is {o[k]!r}, not one of the core schema's "
+                                               f"names {sorted(ORDER_NAMES[k])}")
                 else:
                     _int(o[k], f"order {o.get('order')} {k}")
+        _no_repeats(doc["orders"], lambda o: o["order"], "order-dump order")
         return sorted((json.dumps(o, sort_keys=True) for o in doc["orders"]))
 
 
@@ -348,19 +401,40 @@ def funding_from_history(dsn, psql="psql", run=subprocess.run, timeout=30, prune
     return dep, wd, head, pruned
 
 
+FUNDING_ASSET_KEYS = {"deposits", "withdrawals"}
+PRUNED_KEYS = {"through_seq", "movements", "totals_unknown_through"}
+
+
 def funding_from_file(path):
-    """{"<asset>": {"deposits": n, "withdrawals": n}} written from the money history (the stored rows plus the totals
-    of what age retention deleted). An optional key "pruned" carries the retention mark of the history the file was
-    written from ({"through_seq", "movements", "totals_unknown_through"}), judged as for a history read directly."""
+    """{"head": n, "<asset>": {"deposits": n, "withdrawals": n}, ...} written from the money history (the stored rows
+    plus the totals of what age retention deleted). "head" is required: the money history's journal head the file was
+    read at (an integer), which the conservation is placed against the core's. An optional key "pruned" carries the
+    retention mark of the history the file was written from ({"through_seq", "movements", "totals_unknown_through"}
+    and an optional "inconsistent" reason), judged as for a history read directly. Anything else refuses (exit 1)."""
     try:
         with open(path) as fh:
-            doc = json.load(fh)
+            doc = strict_json(fh.read())
+        if not isinstance(doc, dict):
+            raise ValueError("not an object")
+        if "head" not in doc:
+            raise ValueError('no "head": the money history journal position the file was read at is required')
+        head = _int(doc.pop("head"), "its head")
         pruned = doc.pop("pruned", None)
         if pruned is not None:
-            pruned = dict({k: int(pruned[k]) for k in ("through_seq", "movements", "totals_unknown_through")},
+            extra = set(pruned) - PRUNED_KEYS - {"inconsistent"}
+            if extra or not PRUNED_KEYS <= set(pruned):
+                raise ValueError(f"pruned has keys {sorted(pruned)}, want {sorted(PRUNED_KEYS)} (and inconsistent)")
+            pruned = dict({k: _int(pruned[k], f"pruned {k}") for k in PRUNED_KEYS},
                           **({"inconsistent": str(pruned["inconsistent"])} if pruned.get("inconsistent") else {}))
-        return ({int(a): int(v.get("deposits", 0)) for a, v in doc.items()},
-                {int(a): int(v.get("withdrawals", 0)) for a, v in doc.items()}, None, pruned)
+        dep, wd = {}, {}
+        for a, v in doc.items():
+            if not re.fullmatch(r"0|[1-9][0-9]*", a):
+                raise ValueError(f"key {a!r} is not an asset id")
+            _keys(v, FUNDING_ASSET_KEYS, f"asset {a}")
+            dep[int(a)], wd[int(a)] = _int(v["deposits"], f"asset {a} deposits"), _int(v["withdrawals"], f"asset {a} withdrawals")
+        return dep, wd, head, pruned
+    except OperationalError as e:
+        raise OperationalError(f"--funding-file {path}: {e}")
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         raise OperationalError(f"--funding-file {path}: {e}")
 
@@ -374,13 +448,25 @@ def core_counters(urls, timeout=5):
                 text = r.read().decode()
         except OSError as e:
             raise OperationalError(f"core metrics unreadable: {url}: {e}")
-        vals = {}
-        for line in text.splitlines():
-            parts = line.split()
-            if len(parts) >= 2 and parts[0] in ("core_pending_commands", "core_release_backlog", "core_journal_seq"):
-                vals[parts[0]] = float(parts[1])
-        out[url] = vals
+        out[url] = counters_of(text)
     return out
+
+
+COUNTER_SERIES = ("core_pending_commands", "core_release_backlog", "core_journal_seq")
+
+
+def counters_of(text):
+    """The three series of one member's /metrics as integers (the core prints its gauges as longs). A series that is
+    not an integer (a float, NaN) or that appears twice is left out: the checks read it as missing, never as a number."""
+    vals, bad = {}, set()
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] in COUNTER_SERIES:
+            if parts[0] in vals or not re.fullmatch(r"-?[0-9]+", parts[1]):
+                bad.add(parts[0])
+            else:
+                vals[parts[0]] = int(parts[1])
+    return {k: v for k, v in vals.items() if k not in bad}
 
 
 # --------------------------------------------------------------------------- the invariants
@@ -411,6 +497,38 @@ def in_ranges(user, ranges):
     return any(lo <= user <= hi for lo, hi in ranges)
 
 
+def core_journal_head(counters):
+    """(head, members without one): the core's money journal head, the max of every member's integer
+    core_journal_seq, or None when there is no member or any member reports none (a head read from some members only
+    may be behind the leader's)."""
+    if not counters:
+        return None, []
+    unheaded = sorted(url for url, v in counters.items() if type(v.get("core_journal_seq")) is not int)
+    if unheaded:
+        return None, unheaded
+    return max(v["core_journal_seq"] for v in counters.values()), []
+
+
+def conservation_rows(bal, funding):
+    """(per_asset, drifts): per asset that appears in the balances or the funding, the core's total (available +
+    locked over every user) and the funding's deposits and withdrawals, and the assets where the total is not deposits
+    minus withdrawals. Both empty with no funding."""
+    if funding is None:
+        return [], []
+    dep, wd = funding[0], funding[1]
+    per = {}
+    for (u, a), (av, lk) in bal.items():
+        per[a] = per.get(a, 0) + av + lk
+    drifts, per_asset = [], []
+    for a in sorted(set(per) | set(dep) | set(wd)):
+        exp = dep.get(a, 0) - wd.get(a, 0)
+        per_asset.append({"assetId": a, "total": per.get(a, 0), "deposits": dep.get(a, 0), "withdrawals": wd.get(a, 0)})
+        if per.get(a, 0) != exp:
+            drifts.append(_drift("conservation", userId=None, assetId=a, expected=exp, actual=per.get(a, 0),
+                                 gap=per.get(a, 0) - exp))
+    return per_asset, drifts
+
+
 def judge(dump, orders, funding, zero_users=(), counters=None):
     """The checks over one stable pair; each check is {name, status, drifts}."""
     checks = []
@@ -421,46 +539,40 @@ def judge(dump, orders, funding, zero_users=(), counters=None):
     live = {}
     for raw in orders:
         o = json.loads(raw)
-        if str(o["status"]).upper() not in TERMINAL:
+        if o["status"] not in TERMINAL:
             live[int(o["order"])] = o
 
     # conservation
-    core_head = max((v["core_journal_seq"] for v in (counters or {}).values() if "core_journal_seq" in v), default=None)
+    core_head, unheaded = core_journal_head(counters)
     history_head = funding[2] if funding is not None else None
     pruned = funding[3] if funding is not None and len(funding) > 3 else None
+    per_asset, drifts = conservation_rows(bal, funding)
     if funding is None:
         checks.append({"name": "conservation", "status": "INDETERMINATE", "reason": "no funding source", "drifts": []})
-    elif history_head is not None and core_head is None:
+    elif type(history_head) is not int:
+        # OK is placed at a journal position on both sides: a funding without its history head is never judged
+        checks.append({"name": "conservation", "status": "INDETERMINATE", "drifts": [], "per_asset": per_asset,
+                       "reason": "the funding carries no money history head: it cannot be placed against the core"})
+    elif core_head is None:
         # the lag guard never depends on an optional read: a history that cannot be placed against the core is not judged
-        checks.append({"name": "conservation", "status": "INDETERMINATE", "drifts": [],
-                       "reason": f"the core's money journal head (core_journal_seq) was not read: the money history at "
-                                 f"journal {history_head} cannot be placed against the core"})
-    elif history_head is not None and history_head < core_head:
-        checks.append({"name": "conservation", "status": "INDETERMINATE", "drifts": [],
+        checks.append({"name": "conservation", "status": "INDETERMINATE", "drifts": [], "per_asset": per_asset,
+                       "reason": f"the core's money journal head (core_journal_seq, an integer on every member) was not "
+                                 f"read{' on ' + ', '.join(unheaded) if unheaded else ''}: the money history at journal "
+                                 f"{history_head} cannot be placed against the core"})
+    elif history_head < core_head:
+        checks.append({"name": "conservation", "status": "INDETERMINATE", "drifts": [], "per_asset": per_asset,
                        "reason": f"the money history is behind the core: journal {history_head} of {core_head}"})
     elif pruned and pruned.get("inconsistent"):
         # neither a breach nor a pass: the pieces the sum is made of do not belong together
         checks.append({"name": "conservation", "status": "INDETERMINATE", "drifts": [], "pruned": pruned,
-                       "reason": pruned["inconsistent"]})
+                       "per_asset": per_asset, "reason": pruned["inconsistent"]})
     elif pruned and pruned["totals_unknown_through"] > 0:
         # a history cut by a delete that kept no sums: any number computed from what is left would be a guess
         checks.append({"name": "conservation", "status": "INDETERMINATE", "drifts": [], "pruned": pruned,
-                       "reason": f"the money history holds no movement at or below journal seq "
+                       "per_asset": per_asset, "reason": f"the money history holds no movement at or below journal seq "
                                  f"{pruned['totals_unknown_through']} and no totals of them (deleted before the retention "
                                  f"totals existed): deposits and withdrawals below it are unknown"})
     else:
-        dep, wd = funding[0], funding[1]
-        per = {}
-        for (u, a), (av, lk) in bal.items():
-            per[a] = per.get(a, 0) + av + lk
-        drifts, per_asset = [], []
-        for a in sorted(set(per) | set(dep) | set(wd)):
-            exp = dep.get(a, 0) - wd.get(a, 0)
-            per_asset.append({"assetId": a, "total": per.get(a, 0), "deposits": dep.get(a, 0),
-                              "withdrawals": wd.get(a, 0)})
-            if per.get(a, 0) != exp:
-                drifts.append(_drift("conservation", userId=None, assetId=a, expected=exp, actual=per.get(a, 0),
-                                     gap=per.get(a, 0) - exp))
         if per_asset:
             check = {"name": "conservation", "status": "FAIL" if drifts else "PASS", "drifts": drifts,
                      "per_asset": per_asset}
@@ -567,12 +679,11 @@ def sweep(reader, funding_source, zero_users=(), counters_source=None, retries=5
         # per asset: the core's total (available + locked over every user) and the money history's deposits and
         # withdrawals it was judged against; always present when the sweep is OK
         result["per_asset"] = conservation["per_asset"]
-    core_heads = [v["core_journal_seq"] for v in (counters or {}).values() if "core_journal_seq" in v]
     history_head = funding[2] if funding is not None else None
-    # the journal position the sweep was judged at: the core's money journal head (max over the members) and the
-    # money history's head read inside the stable window
-    result["judged_at"] = {"core_journal_seq": int(max(core_heads)) if core_heads else None,
-                           "history_head": history_head}
+    # the journal position the sweep was judged at: the core's money journal head (max over the members, every member
+    # an integer) and the money history's head read inside the stable window
+    result["judged_at"] = {"core_journal_seq": core_journal_head(counters)[0],
+                           "history_head": history_head if type(history_head) is int else None}
     result.update(status="VIOLATED" if violated else "INDETERMINATE" if indeterminate else "OK", checks=checks, residual_holds=residual, position=dump["markers"],
                   live_orders=n_live, hold_entries=len(dump["holds"]), balance_rows=len(dump["balances"]),
                   accounts=len({b[0] for b in dump["balances"]}), violated=violated,

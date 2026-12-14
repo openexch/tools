@@ -317,9 +317,11 @@ class ObservationDrill(CriticalPathDrill):
     def funding_file(self, point):
         """The funding of the money history for money-check: the stored deposits and withdrawals plus, where age
         retention deleted old movements, the totals it kept of them, read in one statement (one snapshot); the file
-        carries the retention mark so that money-check does not judge a history cut without totals."""
+        carries the retention mark so that money-check does not judge a history cut without totals, and the history's
+        journal head of the same snapshot (money-check places the funding against the core's head with it)."""
         stored = ('SELECT asset_id, movement_type, sum(amount)::text AS amount, count(*) AS movements, false AS pruned '
-                  'FROM money_journal WHERE movement_type IN (2, 3) GROUP BY 1, 2')
+                  'FROM money_journal WHERE movement_type IN (2, 3) GROUP BY 1, 2 '
+                  'UNION ALL SELECT COALESCE(max(journal_seq), 0), -1, \'0\', 0, false FROM money_journal')
         has_totals = self.f.psql('r01_money', "SELECT to_regclass('public.money_journal_pruned_totals') IS NOT NULL "
                                               "AND to_regclass('public.money_journal_pruned') IS NOT NULL").strip() in ('t', 'true')
         if has_totals:
@@ -327,14 +329,20 @@ class ObservationDrill(CriticalPathDrill):
                        'money_journal_pruned_totals WHERE movement_type IN (2, 3) '
                        'UNION ALL SELECT through_seq, 0, totals_unknown_through::text, 0, true FROM money_journal_pruned')
         rows = json.loads(self.f.psql('r01_money', "SELECT COALESCE(json_agg(t), '[]'::json) FROM (" + stored + ') t') or '[]')
-        out, mark, from_totals = {}, None, 0
+        out, mark, from_totals, head = {}, None, 0, None
         for r in rows:
+            if r['movement_type'] == -1:
+                head = int(r['asset_id'])
+                continue
             if r['movement_type'] == 0:
                 mark = (int(r['asset_id']), int(r['amount']))
                 continue
             entry = out.setdefault(str(r['asset_id']), {'deposits': 0, 'withdrawals': 0})
             entry['deposits' if r['movement_type'] == 2 else 'withdrawals'] += int(r['amount'])
             from_totals += int(r['movements']) if r['pruned'] else 0
+        if head is None:
+            raise RuntimeError('the money history answered no journal head')
+        out['head'] = head
         if mark and mark[0] > 0:
             out['pruned'] = {'through_seq': mark[0], 'movements': from_totals, 'totals_unknown_through': mark[1]}
         (self.probe_dir / 'mc' / f'funding-{point}.json').write_text(json.dumps(out))
