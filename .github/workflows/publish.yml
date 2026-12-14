@@ -5,9 +5,10 @@
 #
 #   GHCR edge (push to main, workflow_dispatch): ghcr.io/openexch/tools-package:<full sha>, one OCI artifact holding
 #      market-sim-linux-amd64, market-sim-linux-arm64, money-check.pyz-linux-all and manifest.json. Every main commit
-#      is published; publishing is not deploying: the console deploys, and its edge channel takes the newest build. A dispatch re-runs a main commit
-#      (input `ref`, default main, resolves to a full sha that must be on main's history; a sha already published is
-#      only verified); `dry_run` builds, tests and packages both architectures into a local OCI layout and pushes nothing.
+#      is published; publishing is not deploying: the console deploys, and its edge channel takes the newest build. A dispatch re-runs
+#      main's head and only from main (a sha already published is only verified); `dry_run` builds, tests and packages
+#      both architectures into a local OCI layout and pushes nothing. Every job checks out the run's own commit
+#      (github.sha): no job builds a commit named by an input.
 #   Release (vX.Y.Z tag): the same package on GHCR under the tag's sha, and a GitHub Release with every file,
 #      SHA256SUMS and manifest.json uploaded last.
 #
@@ -23,11 +24,6 @@ on:
     tags: ['v*']
   workflow_dispatch:
     inputs:
-      ref:
-        description: Branch, tag or full commit sha to publish on the edge channel; it must be on main's history
-        required: true
-        default: main
-        type: string
       dry_run:
         description: Build and test both architectures, package into a local OCI layout only; push nothing to GHCR
         required: true
@@ -56,19 +52,15 @@ jobs:
       built_at: ${{ steps.r.outputs.built_at }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0 # main's history: a dispatched ref must be on it
 
       - name: Resolve the build
         id: r
         env:
           EVENT: ${{ github.event_name }}
-          INPUT_REF: ${{ inputs.ref }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
           refuse() { echo "::error::$*"; exit 1; }
-          git fetch --no-tags --quiet origin +refs/heads/main:refs/remotes/origin/main
           PUSH_GHCR=false; RELEASE=false; TAG=""; VERSION=""
           case "$EVENT" in
             push)
@@ -83,18 +75,9 @@ jobs:
               fi
               ;;
             workflow_dispatch)
-              [[ "${INPUT_REF}" =~ ^[A-Za-z0-9._/-]+$ ]] || refuse "ref '${INPUT_REF}' is not a branch, tag or sha name"
-              if [[ "${INPUT_REF}" =~ ^[0-9a-f]{40}$ ]]; then
-                git cat-file -e "${INPUT_REF}^{commit}" 2>/dev/null || refuse "commit ${INPUT_REF} is not in this repository"
-                SHA="${INPUT_REF}"
-              elif SHA=$(git rev-parse --verify --quiet "refs/remotes/origin/${INPUT_REF}^{commit}"); then :
-              elif SHA=$(git rev-parse --verify --quiet "refs/tags/${INPUT_REF}^{commit}"); then :
-              else
-                refuse "ref '${INPUT_REF}' is not a branch, a tag or a full 40-hex sha of this repository (short shas are refused)"
-              fi
-              git merge-base --is-ancestor "${SHA}" refs/remotes/origin/main \
-                || refuse "${SHA} (from '${INPUT_REF}') is not on main's history; only main commits are published"
-              REF=refs/heads/main; CHANNEL=edge
+              # A dispatch re-runs main's head: started from any other branch or tag, it is refused.
+              [ "${GITHUB_REF}" = refs/heads/main ] || refuse "a dispatch publishes main's head; it was started on ${GITHUB_REF}"
+              SHA="${GITHUB_SHA}"; REF=refs/heads/main; CHANNEL=edge
               [ "${DRY_RUN}" = "true" ] || PUSH_GHCR=true
               ;;
             *) refuse "unexpected event ${EVENT}" ;;
@@ -129,15 +112,6 @@ jobs:
       ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.resolve.outputs.sha }}
-
-      # The packaging scripts come from the workflow's own commit: a dispatch may build an older main commit.
-      - name: Check out the packaging scripts
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: .ci
-          sparse-checkout: .github/scripts
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -176,7 +150,7 @@ jobs:
           echo "market-sim ${ARCH} starts and states ${SOURCE_SHA}"
 
       - name: Stage the package
-        run: python3 -I .ci/.github/scripts/package.py stage --dist dist --out package --files market-sim --goarch "${ARCH}"
+        run: python3 -I .github/scripts/package.py stage --dist dist --out package --files market-sim --goarch "${ARCH}"
 
       - name: Hand the package to the publishing jobs
         uses: actions/upload-artifact@v4
@@ -195,14 +169,6 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.resolve.outputs.sha }}
-
-      - name: Check out the packaging scripts
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: .ci
-          sparse-checkout: .github/scripts
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -217,7 +183,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist-all
           money-check/build_pyz.sh dist-all/money-check.pyz
-          python3 -I .ci/.github/scripts/package.py stage --dist dist-all --out package-all --files money-check.pyz --goarch all
+          python3 -I .github/scripts/package.py stage --dist dist-all --out package-all --files money-check.pyz --goarch all
 
       - name: Hand money-check.pyz to the publishing jobs
         uses: actions/upload-artifact@v4
