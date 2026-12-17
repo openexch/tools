@@ -12,8 +12,9 @@ STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 cp "$HERE/money_check.py" "$HERE/core_expected.py" "$STAGE/"
 printf 'import sys\nimport money_check\nsys.exit(money_check.main())\n' > "$STAGE/__main__.py"
-chmod 0644 "$STAGE"/*.py
-touch -d '1980-01-02 00:00:00 UTC' "$STAGE"/*.py
+printf '1\n' > "$STAGE/market-catalog-v1"
+chmod 0644 "$STAGE"/*
+touch -d '1980-01-02 00:00:00 UTC' "$STAGE"/*
 python3 -m zipapp "$STAGE" -p '/usr/bin/env python3' -o "$OUT"
 chmod 0755 "$OUT"
 # It starts: --help exits 0, a run without flags is refused as an operational error (1), never green

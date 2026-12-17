@@ -325,7 +325,9 @@ def stable_read(reader, retries, wait_ms, sleep=time.sleep, stable=content_stabl
 # --------------------------------------------------------------------------- funding source
 
 HISTORY_PROBE_SQL = ("SELECT (to_regclass('money_journal_pruned') IS NOT NULL "
-                     "AND to_regclass('money_journal_pruned_totals') IS NOT NULL)::int")
+                     "AND to_regclass('money_journal_pruned_totals') IS NOT NULL)::int "
+                     "+ 2 * (to_regclass('money_catalog') IS NOT NULL)::int")
+HISTORY_CATALOG_SQL = " UNION ALL SELECT 'C', genesis_id, asset_count, 0, 0 FROM money_catalog"
 # One statement, one snapshot: the stored deposits and withdrawals (J), the head (H), the first stored journal seq (N)
 # and, on a schema with age retention, the sums of the deleted ones (T) and the retention mark (M). Whether the schema
 # has the retention tables is a statement of its own before it (a statement cannot name a table that may not exist);
@@ -359,8 +361,12 @@ def funding_from_history(dsn, psql="psql", run=subprocess.run, timeout=30, prune
     and totals that do not fit the stored rows (the first stored journal seq is not the mark plus one, or totals with
     the mark at 0) add ``"inconsistent"``, the reason: the sums cannot be trusted either way and are not judged.
     ``pruned_totals=False`` is a control only: the totals are not added (the check as it was before it knew them)."""
-    has_totals = _history_psql(dsn, psql, run, timeout, HISTORY_PROBE_SQL).strip() == "1"
-    out = _history_psql(dsn, psql, run, timeout, HISTORY_SQL + (HISTORY_PRUNED_SQL if has_totals else ""))
+    schema = _history_psql(dsn, psql, run, timeout, HISTORY_PROBE_SQL).strip()
+    if schema not in ("0", "1", "3"):
+        raise OperationalError("incomplete money history schema")
+    sql = HISTORY_SQL + (HISTORY_PRUNED_SQL if schema != "0" else "")
+    out = _history_psql(dsn, psql, run, timeout, sql + (HISTORY_CATALOG_SQL if schema == "3" else ""))
+    catalog, seen = None, set()
     dep, wd, head, first, mark, from_totals, total_rows = {}, {}, None, None, None, 0, 0
     for line in out.split():
         f = line.split(",")
@@ -370,7 +376,15 @@ def funding_from_history(dsn, psql="psql", run=subprocess.run, timeout=30, prune
             kind, a, b, c, d = f[0], int(f[1]), int(f[2]), int(f[3]), int(f[4])
         except ValueError as e:
             raise OperationalError(f"money history answer not understood: {line!r}: {e}")
-        if kind == "H":
+        if kind in ("C", "H", "N", "M"):
+            if kind in seen:
+                raise OperationalError("duplicate history metadata")
+            seen.add(kind)
+        if kind == "C":
+            if schema != "3" or not 0 < a < 2**63 or not 2 <= b <= 64:
+                raise OperationalError("invalid history catalog")
+            catalog = (a, b)
+        elif kind == "H":
             head = a
         elif kind == "N":
             first = a
@@ -398,6 +412,12 @@ def funding_from_history(dsn, psql="psql", run=subprocess.run, timeout=30, prune
             pruned["inconsistent"] = (f"the retention mark is at journal seq {mark[0]} and the first stored journal seq is "
                                       f"{first or 'none'}, not {mark[0] + 1}: rows are missing above the mark, or the history "
                                       f"was rebuilt under the mark and totals of an earlier one")
+    if catalog:
+        if first is None or mark is None or min(first, head, *mark) < 0 or (head == 0) != (first == 0):
+            raise OperationalError("missing or inconsistent catalog history bounds")
+        if head == 0 and (mark != (0, 0) or total_rows or dep or wd):
+            raise OperationalError("unexpected movement in empty catalog history")
+        return dep, wd, head, pruned, catalog
     return dep, wd, head, pruned
 
 
@@ -452,7 +472,8 @@ def core_counters(urls, timeout=5):
     return out
 
 
-COUNTER_SERIES = ("core_pending_commands", "core_release_backlog", "core_journal_seq")
+CATALOG_COUNTERS = ("core_catalog_genesis_id", "core_catalog_assets", "core_money_journal_enabled")
+COUNTER_SERIES = ("core_pending_commands", "core_release_backlog", "core_journal_seq") + CATALOG_COUNTERS
 
 
 def counters_of(text):
@@ -509,6 +530,10 @@ def core_journal_head(counters):
     return max(v["core_journal_seq"] for v in counters.values()), []
 
 
+def catalog_identity(funding):
+    return funding[4] if funding and len(funding) == 5 else None
+
+
 def conservation_rows(bal, funding):
     """(per_asset, drifts): per asset that appears in the balances or the funding, the core's total (available +
     locked over every user) and the funding's deposits and withdrawals, and the assets where the total is not deposits
@@ -520,7 +545,9 @@ def conservation_rows(bal, funding):
     for (u, a), (av, lk) in bal.items():
         per[a] = per.get(a, 0) + av + lk
     drifts, per_asset = [], []
-    for a in sorted(set(per) | set(dep) | set(wd)):
+    catalog = catalog_identity(funding)
+    declared = set(range(catalog[1])) if catalog else set()
+    for a in sorted(set(per) | set(dep) | set(wd) | declared):
         exp = dep.get(a, 0) - wd.get(a, 0)
         per_asset.append({"assetId": a, "total": per.get(a, 0), "deposits": dep.get(a, 0), "withdrawals": wd.get(a, 0)})
         if per.get(a, 0) != exp:
@@ -547,7 +574,19 @@ def judge(dump, orders, funding, zero_users=(), counters=None):
     history_head = funding[2] if funding is not None else None
     pruned = funding[3] if funding is not None and len(funding) > 3 else None
     per_asset, drifts = conservation_rows(bal, funding)
-    if funding is None:
+    catalog = catalog_identity(funding)
+    # Empty balances require an independent identity from every core member and the history.
+    catalog_expected = any(v.get("core_catalog_genesis_id") or v.get("core_catalog_assets")
+                           for v in (counters or {}).values())
+    if (catalog or catalog_expected) and (
+            not catalog or not counters or len(per_asset) != catalog[1]
+            or any((v.get("core_catalog_genesis_id"), v.get("core_catalog_assets")) != catalog
+                   or v.get("core_money_journal_enabled") != 1 for v in counters.values())
+            or (history_head == 0 and (core_head != 0 or bal or holds or live
+                                       or any(v.get("core_journal_seq") != 0 for v in counters.values())))):
+        checks.append({"name": "conservation", "status": "INDETERMINATE", "drifts": [],
+                       "reason": "catalog identity, journal or initial balances not proven"})
+    elif funding is None:
         checks.append({"name": "conservation", "status": "INDETERMINATE", "reason": "no funding source", "drifts": []})
     elif type(history_head) is not int:
         # OK is placed at a journal position on both sides: a funding without its history head is never judged
@@ -644,7 +683,7 @@ def judge(dump, orders, funding, zero_users=(), counters=None):
     else:
         drifts = [_drift("core_counters", member=url, field=k, expected=0, actual=v, gap=v)
                   for url, vals in sorted(counters.items()) for k, v in sorted(vals.items())
-                  if k != "core_journal_seq" and v != 0]
+                  if k not in CATALOG_COUNTERS and k != "core_journal_seq" and v != 0]
         missing = [url for url, vals in counters.items()
                    if not {"core_pending_commands", "core_release_backlog"} <= set(vals)]
         status = "FAIL" if drifts else "INDETERMINATE" if missing else "PASS"
@@ -684,6 +723,8 @@ def sweep(reader, funding_source, zero_users=(), counters_source=None, retries=5
     # an integer) and the money history's head read inside the stable window
     result["judged_at"] = {"core_journal_seq": core_journal_head(counters)[0],
                            "history_head": history_head if type(history_head) is int else None}
+    if catalog_identity(funding):
+        result["catalog_genesis_id"] = catalog_identity(funding)[0]
     result.update(status="VIOLATED" if violated else "INDETERMINATE" if indeterminate else "OK", checks=checks, residual_holds=residual, position=dump["markers"],
                   live_orders=n_live, hold_entries=len(dump["holds"]), balance_rows=len(dump["balances"]),
                   accounts=len({b[0] for b in dump["balances"]}), violated=violated,
