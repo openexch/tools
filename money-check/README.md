@@ -121,9 +121,11 @@ The snapshot requests do not change core state.
 ### Empty catalog checks
 
 A recorded catalog requires the same genesis ID and asset count from the history
-and every core member, with the journal enabled. The database role also needs SELECT
+and every core member, with the journal enabled. Supply a distinct metrics
+URL for each member. Catalog member IDs must cover 0 through N-1 exactly once. The database role also needs SELECT
 on money_catalog (granted by V007). Two stable reads include this identity and
-the history head. At position zero the balances, holds and live orders must be
+the history head. The first retained sequence and the row count must cover
+every sequence above the retention mark through that head. At position zero the balances, holds and live orders must be
 empty. Only then can declared assets with no movements appear with zero totals.
 The JSON answer includes catalog_genesis_id for comparison with the activation.
 Legacy empty histories remain indeterminate.

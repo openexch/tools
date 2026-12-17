@@ -327,7 +327,10 @@ def stable_read(reader, retries, wait_ms, sleep=time.sleep, stable=content_stabl
 HISTORY_PROBE_SQL = ("SELECT (to_regclass('money_journal_pruned') IS NOT NULL "
                      "AND to_regclass('money_journal_pruned_totals') IS NOT NULL)::int "
                      "+ 2 * (to_regclass('money_catalog') IS NOT NULL)::int")
-HISTORY_CATALOG_SQL = " UNION ALL SELECT 'C', genesis_id, asset_count, 0, 0 FROM money_catalog"
+# The journal primary key is a dense sequence. Endpoints alone miss holes
+# inside the retained interval, including offsetting deposits and withdrawals.
+HISTORY_CATALOG_SQL = (" UNION ALL SELECT 'C', genesis_id, asset_count, "
+                       "(SELECT count(*) FROM money_journal), 0 FROM money_catalog")
 # One statement, one snapshot: the stored deposits and withdrawals (J), the head (H), the first stored journal seq (N)
 # and, on a schema with age retention, the sums of the deleted ones (T) and the retention mark (M). Whether the schema
 # has the retention tables is a statement of its own before it (a statement cannot name a table that may not exist);
@@ -366,7 +369,7 @@ def funding_from_history(dsn, psql="psql", run=subprocess.run, timeout=30, prune
         raise OperationalError("incomplete money history schema")
     sql = HISTORY_SQL + (HISTORY_PRUNED_SQL if schema != "0" else "")
     out = _history_psql(dsn, psql, run, timeout, sql + (HISTORY_CATALOG_SQL if schema == "3" else ""))
-    catalog, seen = None, set()
+    catalog, retained, seen = None, None, set()
     dep, wd, head, first, mark, from_totals, total_rows = {}, {}, None, None, None, 0, 0
     for line in out.split():
         f = line.split(",")
@@ -383,7 +386,7 @@ def funding_from_history(dsn, psql="psql", run=subprocess.run, timeout=30, prune
         if kind == "C":
             if schema != "3" or not 0 < a < 2**63 or not 2 <= b <= 64:
                 raise OperationalError("invalid history catalog")
-            catalog = (a, b)
+            catalog, retained = (a, b), c
         elif kind == "H":
             head = a
         elif kind == "N":
@@ -415,6 +418,8 @@ def funding_from_history(dsn, psql="psql", run=subprocess.run, timeout=30, prune
     if catalog:
         if first is None or mark is None or min(first, head, *mark) < 0 or (head == 0) != (first == 0):
             raise OperationalError("missing or inconsistent catalog history bounds")
+        if retained != head - mark[0] or (head > 0 and first != mark[0] + 1) or mark[1] > mark[0]:
+            raise OperationalError("catalog history is not contiguous above the retention mark")
         if head == 0 and (mark != (0, 0) or total_rows or dep or wd):
             raise OperationalError("unexpected movement in empty catalog history")
         return dep, wd, head, pruned, catalog
@@ -472,12 +477,12 @@ def core_counters(urls, timeout=5):
     return out
 
 
-CATALOG_COUNTERS = ("core_catalog_genesis_id", "core_catalog_assets", "core_money_journal_enabled")
+CATALOG_COUNTERS = ("core_member_id", "core_catalog_genesis_id", "core_catalog_assets", "core_money_journal_enabled")
 COUNTER_SERIES = ("core_pending_commands", "core_release_backlog", "core_journal_seq") + CATALOG_COUNTERS
 
 
 def counters_of(text):
-    """The three series of one member's /metrics as integers (the core prints its gauges as longs). A series that is
+    """The included series of one member's /metrics as integers (the core prints its gauges as longs). A series that is
     not an integer (a float, NaN) or that appears twice is left out: the checks read it as missing, never as a number."""
     vals, bad = {}, set()
     for line in text.splitlines():
@@ -580,6 +585,7 @@ def judge(dump, orders, funding, zero_users=(), counters=None):
                            for v in (counters or {}).values())
     if (catalog or catalog_expected) and (
             not catalog or not counters or len(per_asset) != catalog[1]
+            or {v.get("core_member_id") for v in counters.values()} != set(range(len(counters)))
             or any((v.get("core_catalog_genesis_id"), v.get("core_catalog_assets")) != catalog
                    or v.get("core_money_journal_enabled") != 1 for v in counters.values())
             or (history_head == 0 and (core_head != 0 or bal or holds or live
