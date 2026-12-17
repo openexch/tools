@@ -675,6 +675,48 @@ class FakePsql:
         return Proc(self.rc, "\n".join(self.rows) + "\n", "ERROR: boom")
 
 
+class CatalogConservation(unittest.TestCase):
+    def test_zero_requires_stable_history_and_the_same_catalog_on_all_members(self):
+        empty = (dump_doc([], [], 0, 0), [])
+        metrics = dict(COUNTERS()["m0"], core_member_id=1, core_journal_seq=0, core_catalog_genesis_id=71,
+                       core_catalog_assets=3, core_money_journal_enabled=1)
+        def run(other, identity=(71, 3), head=0):
+            return sweep(FakeCore([empty]), funding=lambda: ({}, {}, head, None, identity),
+                         counters_source=lambda: {"m0": dict(metrics, core_member_id=0), "m1": other})
+        result, code, _ = run(metrics)
+        self.assertEqual(code, 0)
+        self.assertEqual(result["catalog_genesis_id"], 71)
+        self.assertEqual(result["per_asset"], [{"assetId": i, "deposits": 0, "withdrawals": 0, "total": 0}
+                                               for i in range(3)])
+        for field, value in (("core_member_id", 0), ("core_member_id", 2),
+                             ("core_catalog_genesis_id", 72), ("core_catalog_assets", 2),
+                             ("core_money_journal_enabled", 0), ("core_journal_seq", 1)):
+            self.assertEqual(run(dict(metrics, **{field: value}))[1], 4)
+        self.assertEqual(run({}, None)[1], 4)
+        self.assertEqual(run(metrics, None)[1], 4)
+        self.assertEqual(run(metrics, (71, 2))[1], 4)
+
+    def test_catalog_is_part_of_the_same_history_statement(self):
+        rows = ["C,71,3,0,0", "M,0,0,0,0", "N,0,0,0,0", "H,0,0,0,0"]
+        def history(lines):
+            return core_expected.funding_from_history("dsn", run=lambda argv, **kw:
+                Proc(0, "3" if "to_regclass" in argv[-1] else "\n".join(lines)))
+        self.assertEqual(history(rows), ({}, {}, 0, None, (71, 3)))
+        intact = ["C,71,3,4,0", "M,0,0,0,0", "N,1,0,0,0", "H,4,0,0,0"]
+        self.assertEqual(history(intact), ({}, {}, 4, None, (71, 3)))
+        tail = ["C,71,3,2,0", "M,2,0,0,0", "N,3,0,0,0", "H,4,0,0,0"]
+        self.assertEqual(history(tail)[3]["through_seq"], 2)
+        for bad in ([tail[0], intact[1], *tail[2:]],  # no retention, missing prefix
+                    [tail[0], *intact[1:]],          # missing middle
+                    ["C,71,3,1,0", *tail[1:]],       # missing after retention
+                    ["C,71,3,1,0", *rows[1:]]):      # a row at journal zero
+            with self.assertRaises(core_expected.OperationalError):
+                history(bad)
+        for invalid in (rows + rows[:1], rows[:1] + rows[2:], rows[:-1], rows + ["J,1,2,7,1"]):
+            with self.assertRaises(core_expected.OperationalError):
+                history(invalid)
+
+
 class PrunedMoneyHistory(unittest.TestCase):
     """Conservation over a money history that age retention has cut: the totals of the deleted deposits and
     withdrawals are added, the check says so, and a history cut without totals is not judged."""

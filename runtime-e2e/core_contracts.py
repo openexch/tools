@@ -180,8 +180,8 @@ _PROJECTION_TABLES = ('oe_orders', 'oe_fills', 'oe_order_events', 'oe_projection
 _PROJECTION_VIEWS = ('gateway_order_history_v1', 'gateway_fills_v1', 'gateway_order_trail_v1', 'gateway_history_heartbeat_v1')
 TABLE_OWNERS = {
     'r01_money': {'tables': {t: MONEY_PROJECTOR_LOGIN for t in ('money_journal', 'money_journal_leg', 'money_market_asset',
-                                                                'money_journal_pruned', 'money_journal_pruned_totals')},
-                  'optional': ['money_journal_pruned', 'money_journal_pruned_totals'],
+                                                                'money_journal_pruned', 'money_journal_pruned_totals', 'money_catalog')},
+                  'optional': ['money_journal_pruned', 'money_journal_pruned_totals', 'money_catalog'],
                   'views': {v: MONEY_PROJECTOR_LOGIN for v in ('money_journal_leg_asset', 'gateway_balance_movements_v2')},
                   'view_readers': {'money_journal_leg_asset': [], 'gateway_balance_movements_v2': [MONEY_READER_GROUP]},
                   'retention': True, 'retention_tables': ['money_journal', 'money_journal_leg']},

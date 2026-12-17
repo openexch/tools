@@ -26,6 +26,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import zipfile
 
 ARTIFACT_TYPE = "application/vnd.openexchange.component.v1+json"
 MANIFEST_MEDIA_TYPE = "application/vnd.openexchange.manifest.v1+json"
@@ -239,6 +240,12 @@ def cmd_manifest(a):
         m["moneySchemaVersion"] = a.money_version
         m["moneySchemaSha256"] = a.money_sha256
         m["moneySchemaRef"] = a.money_ref
+    name = "money-check.pyz-linux-all"
+    if a.repo == "tools" and name in names:
+        with zipfile.ZipFile(os.path.join(files_dir, name)) as tool:
+            marker = "market-catalog-v1"
+            if marker in tool.namelist() and tool.read(marker) == b"1\n":
+                m["features"] = [marker]
     m["artifacts"] = artifacts
 
     path = os.path.join(files_dir, MANIFEST)

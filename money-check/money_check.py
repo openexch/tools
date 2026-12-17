@@ -131,6 +131,8 @@ def _core_main(args, private):
         java = [args.java, *(core_expected.JVM_FLAGS if args.jvm_opt is None else args.jvm_opt)]
         dump_argv, probe_argv = core_expected.bridge_programs(args.core_bridge_jar, args.core_bridge_sha256, private, java)
         env = core_env(args, tool_key, admin_key)
+        if len(set(urls)) != len(urls) or len(urls) != len(args.core_addresses.split(",")):
+            raise core_expected.OperationalError("money_check needs one distinct metrics URL per core member")
         if bool(args.money_history_dsn) == bool(args.funding_file):
             raise core_expected.OperationalError("money_check needs exactly one funding source: --money-history-dsn or "
                                                  "--funding-file")
