@@ -23,7 +23,20 @@ go test ./...
 
 The release binary is the linux/arm64 cross-build of `runtime-e2e/arm64_sibling.py go-build`: pure Go, built twice from `git archive <commit>` and refused unless the two builds are byte-equal, with the commit linked in as `main.sourceSha`. A setting the simulator cannot run with (no `-stream-url` or `-cors-origin` in run mode, a bad `-faucet-max`, missing API keys, no markets) is refused before anything is sent, with exit 78 and the key's name.
 
-Gateway side: `GATEWAY_AUTH_MODES` and `STREAM_AUTH_MODES` include `api-key`, with the same keys in `GATEWAY_API_KEYS_FILE`. Seeding needs the treasury lane (`GATEWAY_TREASURY_CREDENTIAL` and `GATEWAY_ALLOW_TREASURY_LANE=1`).
+Gateway side: `GATEWAY_AUTH_MODES` and `STREAM_AUTH_MODES` include `api-key`, with the same keys in `GATEWAY_API_KEYS_FILE`. Seeding requires a gateway configured to accept deposits for the simulator bots.
+
+## Installed market catalogs
+
+Run `market-sim -features` to check for `market-sim-catalog-v1`. Use `-markets=catalog:marketId:SYMBOL:baseAssetId:quoteAssetId,...` with the complete installed catalog. Market IDs and asset IDs are independent. This example has BTC at asset 0 and USD at asset 4.
+
+```text
+-markets=catalog:1:BTC-USD:0:4,2:DOGE-USD:1:4,3:ETH-USD:2:4,4:SOL-USD:3:4,5:XRP-USD:5:4
+-faucet-max=0:5,1:1000000,2:100,3:2000,4:1000000,5:100000
+```
+
+The installed profile supports any subset of those five USD markets with the price bands and ticks in `DefaultMarkets`. It requires scale 8, a lot and minimum quantity of 0.00000001, maximum quantity 1000000, minimum notional zero and maximum notional 92233720368.54775807. Each funding pass checks the market and asset tables returned by `GET /api/v2/markets` before sending a deposit. A mismatch stops that pass. The initial check applies to seed, once and run modes.
+
+Use the default bot IDs and API keys. Set the per-deposit caps to the normal bot targets for the selected assets (USD 1000000, BTC 5, DOGE 1000000, ETH 100, SOL 2000, XRP 100000). Each market has eight regular bots and two depth bots. Depth bots receive triple the targets in paced deposits. One shared canary receives USD only. In run mode, every three minutes the simulator checks for balances below 90% of target and tops them up.
 
 ## Auth and idempotency
 
@@ -73,7 +86,7 @@ Flags win over environment variables. `./market-sim -h` lists every flag with it
 | `-edge-ws-url` | `SIM_EDGE_WS_URL` | public market-data WebSocket to watch, the path a visitor uses; required: empty registers `edge_feed_fresh` as a failing critical check with the text `SIM_EDGE_WS_URL not configured`, so the simulator reads unhealthy |
 | `-bridge-health-url` | `SIM_BRIDGE_HEALTH_URL` | `http://127.0.0.1:9600/health`; empty registers `settlement_flowing` as a failing critical check with the text `SIM_BRIDGE_HEALTH_URL not configured` |
 | `-anchor-file` | `SIM_ANCHOR_FILE` | `anchors.json` (reference-price persistence, empty disables) |
-| `-markets` | | all markets in `DefaultMarkets` |
+| `-markets` | | all markets in `DefaultMarkets`, or select symbols or an installed catalog |
 | `-bot-base`, `-bots-per-market`, `-canary-bot` | | `900001`, `10`, `900999` |
 | `-global-ops` | | `100` gateway operations per second across all markets |
 

@@ -150,7 +150,13 @@ jobs:
           echo "market-sim ${ARCH} starts and states ${SOURCE_SHA}"
 
       - name: Stage the package
-        run: python3 -I .github/scripts/package.py stage --dist dist --out package --files market-sim --goarch "${ARCH}"
+        run: |
+          set -euo pipefail
+          python3 -I .github/scripts/package.py stage --dist dist --out package --files market-sim --goarch "${ARCH}"
+          # Each native runner checks its binary and records the digest of
+          # the file it checked. Only both matching reports enable the feature.
+          ./dist/market-sim -features | grep -Fx market-sim-catalog-v1
+          sha256sum dist/market-sim | cut -d' ' -f1 > "package/entries/market-sim-catalog-v1-${ARCH}.sha256"
 
       - name: Hand the package to the publishing jobs
         uses: actions/upload-artifact@v4
@@ -234,6 +240,7 @@ jobs:
             --repo "${COMPONENT}" --sha "${SOURCE_SHA}" --short-sha "${SHORT_SHA}" --ref "${REF}" --tag "${TAG}" \
             --channel "${CHANNEL}" --version "${VERSION}" --built-at "${BUILT_AT}" --run-id "${GITHUB_RUN_ID}" \
             --no-money-schema
+          jq -e '.features | index("market-sim-catalog-v1") != null' pkg/files/manifest.json
           python3 -I .github/scripts/package.py sums pkg/files --out SHA256SUMS
 
       - name: Round-trip through a local OCI layout

@@ -37,6 +37,18 @@ func TestMainChild(t *testing.T) {
 	os.Exit(0)
 }
 
+func TestInstalledCatalogFeatureAndScope(t *testing.T) {
+	if out, code := runMain(t, nil, "-features"); code != 0 || strings.TrimSpace(out) != "market-sim-catalog-v1" {
+		t.Fatalf("feature announcement: exit %d, output %q", code, out)
+	}
+	for _, flag := range []string{"-dev-auth", "-bot-base=1", "-bots-per-market=11", "-canary-bot=4"} {
+		out, code := runMain(t, nil, "-mode=seed", "-markets=catalog:1:BTC-USD:0:1", "-faucet-max=0:5,1:1000000", flag)
+		if code != exitConfig || !strings.Contains(out, "API keys and the default bot identities") {
+			t.Fatalf("%s: exit %d, output %q", flag, code, out)
+		}
+	}
+}
+
 func TestVersionPrintsTheSourceCommit(t *testing.T) {
 	out, code := runMain(t, nil, "-version")
 	if code != 0 || !strings.Contains(out, "market-sim source unknown\n") {

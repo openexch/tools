@@ -185,6 +185,19 @@ def cmd_stage(a):
     print(f"staged {len(entries)} files for {a.goos}/{a.goarch}")
 
 
+def simulator_catalog(entries_dir, artifacts):
+    digests = {e["name"]: e["sha256"] for e in artifacts}
+    for arch in ELF_MACHINE:
+        name = f"market-sim-linux-{arch}"
+        report = os.path.join(entries_dir, f"market-sim-catalog-v1-{arch}.sha256")
+        if name not in digests or not os.path.isfile(report):
+            return False
+        with open(report) as f:
+            if f.read().strip() != digests[name]:
+                refuse(f"catalog capability report does not match {name}")
+    return True
+
+
 def cmd_manifest(a):
     check_sha(a.sha, "--sha")
     if a.channel not in CHANNELS:
@@ -246,6 +259,8 @@ def cmd_manifest(a):
             marker = "market-catalog-v1"
             if marker in tool.namelist() and tool.read(marker) == b"1\n":
                 m["features"] = [marker]
+    if a.repo == "tools" and simulator_catalog(entries_dir, artifacts):
+        m.setdefault("features", []).append("market-sim-catalog-v1")
     m["artifacts"] = artifacts
 
     path = os.path.join(files_dir, MANIFEST)
