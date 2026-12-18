@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"strings"
 	"time"
 
@@ -35,7 +36,8 @@ type MarketSpec struct {
 	BaseFloat oms.Money // base asset
 }
 
-// DefaultMarkets is the live 5-market table (ids/bands/ticks per API.md).
+// DefaultMarkets is the sample table. An installed catalog binds its own
+// market and asset IDs to these symbol-specific trading parameters.
 func DefaultMarkets() []MarketSpec {
 	return []MarketSpec{
 		{
@@ -73,13 +75,15 @@ func DefaultMarkets() []MarketSpec {
 
 // Config is the full sim configuration (populated from flags in main.go).
 type Config struct {
-	GatewayURL    string // oe-gateway REST base (scheme://host:port; the client adds /api/v2)
-	StreamURL     string // oe-stream user stream, e.g. ws://127.0.0.1:8081/ws/v2 ("" = no followers)
-	MarketWSURL   string
-	Markets       []MarketSpec
-	BotBase       int64 // first bot userId; population is contiguous from here
-	BotsPerMarket int   // makers+takers+noise share this pool per market
-	CanaryBot     int64
+	GatewayURL       string // oe-gateway REST base (scheme://host:port; the client adds /api/v2)
+	StreamURL        string // oe-stream user stream, e.g. ws://127.0.0.1:8081/ws/v2 ("" = no followers)
+	MarketWSURL      string
+	Markets          []MarketSpec
+	InstalledCatalog bool
+	USDAssetID       int   // shared by every selected market
+	BotBase          int64 // first bot userId; population is contiguous from here
+	BotsPerMarket    int   // makers+takers+noise share this pool per market
+	CanaryBot        int64
 
 	// Stabilizer is the per-market liquidity backstop (one bot per market at
 	// StabilizerBase+i). Privileged-funded (StabilizerFundMult x the normal
@@ -126,10 +130,17 @@ func DefaultConfig() Config {
 	}
 }
 
-// SelectMarkets filters by comma-separated symbol list ("" = all).
-func (c *Config) SelectMarkets(symbols string) {
+// SelectMarkets accepts the sample symbol list ("" = all) or the explicit
+// market and asset bindings of an installed catalog.
+func (c *Config) SelectMarkets(symbols string) error {
+	if rows, ok := strings.CutPrefix(symbols, "catalog:"); ok {
+		return c.installCatalog(rows)
+	}
+	if strings.Contains(symbols, ":") {
+		return errors.New("expected symbols or catalog:marketId:SYMBOL:baseId:quoteId,...")
+	}
 	if symbols == "" {
-		return
+		return nil
 	}
 	want := map[string]bool{}
 	for _, s := range strings.Split(symbols, ",") {
@@ -142,6 +153,10 @@ func (c *Config) SelectMarkets(symbols string) {
 		}
 	}
 	c.Markets = sel
+	if len(sel) == 0 {
+		return errors.New("no markets selected")
+	}
+	return nil
 }
 
 // Bots returns the bot userIds assigned to market index i (0-based).

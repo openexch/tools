@@ -27,8 +27,6 @@ import (
 	"github.com/openexch/tools/market-sim/oms"
 )
 
-const usdAssetID = 0
-
 // DefaultWorkers is the number of users funded at once when Seeder.Workers is
 // 0. The gateway's faucet bucket is per user, so this bounds only the load on
 // the gateway and the core: 16 users at one deposit a second each is 16
@@ -48,7 +46,8 @@ const maxRefusals = 20
 type Target struct {
 	UserID    int64
 	USD       oms.Money
-	BaseAsset int       // asset id of the market's base (0 = none)
+	USDAsset  int       // quote asset id (zero in the sample catalog)
+	BaseAsset int       // a base asset id of zero is valid
 	BaseFloat oms.Money // target base-asset float
 }
 
@@ -101,8 +100,8 @@ type assetGoal struct {
 }
 
 func (t Target) goals() []assetGoal {
-	g := []assetGoal{{usdAssetID, t.USD}}
-	if t.BaseAsset != 0 && t.BaseFloat > 0 {
+	g := []assetGoal{{t.USDAsset, t.USD}}
+	if t.BaseAsset != t.USDAsset && t.BaseFloat > 0 {
 		g = append(g, assetGoal{t.BaseAsset, t.BaseFloat})
 	}
 	return g

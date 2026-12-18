@@ -47,7 +47,7 @@ func main() {
 	faucetMax := flag.String("faucet-max", envOr("SIM_FAUCET_MAX", ""), "per-request deposit cap as assetId:amount,... (the gateway's GATEWAY_FAUCET_MAX_AMOUNT); a larger shortfall is sent as several deposits")
 	seedWorkers := flag.String("seed-workers", envOr("SIM_SEED_WORKERS", strconv.Itoa(accounts.DefaultWorkers)), "bot users funded at once while seeding (each user's deposits stay sequential)")
 	faucetInterval := flag.String("faucet-interval", envOr("SIM_FAUCET_INTERVAL", accounts.DefaultFaucetInterval.String()), "least time between two deposits of one user: the period of the gateway's GATEWAY_FAUCET_RATE (1/s = 1s)")
-	markets := flag.String("markets", "", "comma-separated market symbols to simulate (default: all)")
+	markets := flag.String("markets", "", "comma-separated symbols (default: all), or catalog:marketId:SYMBOL:baseId:quoteId,...")
 	flag.Int64Var(&cfg.BotBase, "bot-base", cfg.BotBase, "first bot userId (population is contiguous)")
 	flag.IntVar(&cfg.BotsPerMarket, "bots-per-market", cfg.BotsPerMarket, "bots per market")
 	flag.Int64Var(&cfg.CanaryBot, "canary-bot", cfg.CanaryBot, "userId of the canary bot")
@@ -61,15 +61,18 @@ func main() {
 	bridgeHealth := flag.String("bridge-health-url", envOr("SIM_BRIDGE_HEALTH_URL", "http://127.0.0.1:9600/health"), "settlement bridge health endpoint; a HALTED bridge stops all money settlement and leaks holds; empty registers settlement_flowing as a failing critical check")
 	anchorFile := flag.String("anchor-file", envOr("SIM_ANCHOR_FILE", "anchors.json"), "reference-price persistence file (empty = disabled)")
 	version := flag.Bool("version", false, "print the tools commit this binary was built from and exit")
+	features := flag.Bool("features", false, "print the supported simulator features and exit")
 	flag.Parse()
 	if *version {
 		printVersion()
 		return
 	}
-	cfg.SelectMarkets(*markets)
-
-	if len(cfg.Markets) == 0 {
-		refuseConfig("-markets", "no markets selected")
+	if *features {
+		fmt.Println("market-sim-catalog-v1")
+		return
+	}
+	if err := cfg.SelectMarkets(*markets); err != nil {
+		refuseConfig("-markets", "%v", err)
 	}
 	if !*userStream {
 		cfg.StreamURL = ""
@@ -82,6 +85,14 @@ func main() {
 	var err error
 	if cfg.FaucetMax, err = parseFaucetMax(*faucetMax); err != nil {
 		refuseConfig("SIM_FAUCET_MAX", "-faucet-max: %v", err)
+	}
+	if cfg.InstalledCatalog {
+		if *devAuth || cfg.BotBase != 900001 || cfg.BotsPerMarket != 10 || cfg.CanaryBot != 900999 {
+			refuseConfig("-markets", "an installed catalog requires API keys and the default bot identities")
+		}
+		if err := cfg.checkCatalogCaps(); err != nil {
+			refuseConfig("SIM_FAUCET_MAX", "%v", err)
+		}
 	}
 	if cfg.SeedWorkers, err = strconv.Atoi(*seedWorkers); err != nil || cfg.SeedWorkers < 1 {
 		refuseConfig("SIM_SEED_WORKERS", "-seed-workers %q: want a whole number of at least 1", *seedWorkers)
@@ -119,7 +130,9 @@ func main() {
 	statsDone := keyedStats(ctx, client.Keyed, cfg.KeyedStatsFile, cfg.KeyedStatsEvery)
 	defer statsDone()
 
-	if *mode != "seed" {
+	// Installed catalogs are checked at each funding pass, including
+	// seed-only, the one-shot canary and the periodic refill in run mode.
+	if *mode != "seed" && !cfg.InstalledCatalog {
 		if err := checkMarkets(ctx, &cfg, client); err != nil {
 			log.Fatalf("markets: %v", err)
 		}
@@ -271,18 +284,18 @@ func keyedStats(ctx context.Context, k *oms.KeyedCounter, file string, every tim
 	}
 }
 
-// checkMarkets compares the configured markets with the core's config
-// (GET /api/v2/markets): a configured market the core does not list, another
-// symbol or another tick is refused, because every order would be rejected
-// or priced on the wrong grid. A band outside the core's min/max price is
-// logged.
+// checkMarkets validates installed bindings against the gateway snapshot.
+// Sample symbol lists keep their original ID, symbol and tick checks.
 func checkMarkets(ctx context.Context, cfg *Config, client *oms.Client) error {
-	got, err := client.Markets(ctx)
+	got, err := client.Catalog(ctx)
 	if err != nil {
 		return err
 	}
+	if cfg.InstalledCatalog {
+		return cfg.verifyCatalog(got)
+	}
 	byID := map[int]oms.MarketInfo{}
-	for _, m := range got {
+	for _, m := range got.Markets {
 		byID[int(m.MarketID)] = m
 	}
 	var problems []string
@@ -320,7 +333,7 @@ func seed(ctx context.Context, cfg *Config, client *oms.Client) error {
 				usd, base = usd*3, base*3
 			}
 			targets = append(targets, accounts.Target{
-				UserID: bot, USD: usd,
+				UserID: bot, USDAsset: cfg.USDAssetID, USD: usd,
 				BaseAsset: m.BaseAssetID, BaseFloat: base,
 			})
 		}
@@ -334,14 +347,13 @@ func seed(ctx context.Context, cfg *Config, client *oms.Client) error {
 		}
 		for i, m := range cfg.Markets {
 			targets = append(targets, accounts.Target{
-				UserID: cfg.StabilizerBot(i), USD: cfg.USDFloat * oms.Money(mult),
+				UserID: cfg.StabilizerBot(i), USDAsset: cfg.USDAssetID, USD: cfg.USDFloat * oms.Money(mult),
 				BaseAsset: m.BaseAssetID, BaseFloat: m.BaseFloat * oms.Money(mult),
 			})
 		}
 	}
-	// The canary bot trades every market at tiny size; fund USD only plus a
-	// sliver of each base asset via the first market's target row.
-	targets = append(targets, accounts.Target{UserID: cfg.CanaryBot, USD: cfg.USDFloat})
+	// The canary places bids and needs only the installed quote asset.
+	targets = append(targets, accounts.Target{UserID: cfg.CanaryBot, USDAsset: cfg.USDAssetID, USD: cfg.USDFloat})
 	s := &accounts.Seeder{Client: client, FaucetMax: cfg.FaucetMax, Workers: cfg.SeedWorkers, FaucetInterval: cfg.FaucetInterval}
 	// Retry the whole pass on transient failure (e.g. the core briefly
 	// unavailable at boot): a crash here disarms the sim service and takes the
@@ -354,6 +366,11 @@ func seed(ctx context.Context, cfg *Config, client *oms.Client) error {
 	var n int
 	var err error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if cfg.InstalledCatalog {
+			if err := checkMarkets(ctx, cfg, client); err != nil {
+				return err
+			}
+		}
 		n, err = s.Seed(ctx, targets)
 		if err == nil {
 			break
@@ -379,12 +396,17 @@ func seed(ctx context.Context, cfg *Config, client *oms.Client) error {
 // onceCheck exercises the full order lifecycle once, far from the touch so
 // nothing fills: create (201 PENDING_NEW) -> NEW via GET -> cancel -> closed.
 func onceCheck(ctx context.Context, cfg *Config, client *oms.Client) error {
+	if cfg.InstalledCatalog {
+		if err := checkMarkets(ctx, cfg, client); err != nil {
+			return err
+		}
+	}
 	m := cfg.Markets[0]
 	bot := cfg.CanaryBot
 
 	// Fund the canary enough for one far bid.
 	s := &accounts.Seeder{Client: client, FaucetMax: cfg.FaucetMax, Workers: cfg.SeedWorkers, FaucetInterval: cfg.FaucetInterval}
-	if _, err := s.Seed(ctx, []accounts.Target{{UserID: bot, USD: cfg.USDFloat}}); err != nil {
+	if _, err := s.Seed(ctx, []accounts.Target{{UserID: bot, USDAsset: cfg.USDAssetID, USD: cfg.USDFloat}}); err != nil {
 		return err
 	}
 

@@ -569,16 +569,22 @@ func (c *Client) DepositAttempt(ctx context.Context, userID int64, assetID int, 
 
 // Markets is the public GET /markets (the core config: tick, lot, band).
 func (c *Client) Markets(ctx context.Context) ([]MarketInfo, error) {
+	out, err := c.Catalog(ctx)
+	return out.Markets, err
+}
+
+// Catalog reads the market and asset tables in one snapshot.
+func (c *Client) Catalog(ctx context.Context) (MarketCatalog, error) {
 	const path = "/markets"
 	r, err := c.read(ctx, path, 0)
 	if err != nil {
-		return nil, err
+		return MarketCatalog{}, err
 	}
-	var out marketsBody
+	var out MarketCatalog
 	if err := decodeInto(http.MethodGet, path, r, &out); err != nil {
-		return nil, err
+		return MarketCatalog{}, err
 	}
-	return out.Markets, nil
+	return out, nil
 }
 
 // Status is the public GET /status; it records idempotencyWindowMs.

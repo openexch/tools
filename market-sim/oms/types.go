@@ -139,21 +139,32 @@ type DepositResponse struct {
 }
 
 type MarketInfo struct {
-	MarketID    ID     `json:"marketId"`
-	Symbol      string `json:"symbol"`
-	BaseAsset   string `json:"baseAsset"`
-	QuoteAsset  string `json:"quoteAsset"`
-	BaseAssetID ID     `json:"baseAssetId"`
-	TickSize    Money  `json:"tickSize"`
-	LotSize     Money  `json:"lotSize"`
-	MinPrice    Money  `json:"minPrice"`
-	MaxPrice    Money  `json:"maxPrice"`
-	MinQuantity Money  `json:"minQuantity"`
-	MaxQuantity Money  `json:"maxQuantity"`
+	MarketID   ID     `json:"marketId"`
+	Symbol     string `json:"symbol"`
+	BaseAsset  string `json:"baseAsset"`
+	QuoteAsset string `json:"quoteAsset"`
+	// Missing/null is distinct from the real asset ID zero.
+	BaseAssetID  *ID    `json:"baseAssetId"`
+	QuoteAssetID *ID    `json:"quoteAssetId"`
+	TickSize     Money  `json:"tickSize"`
+	LotSize      Money  `json:"lotSize"`
+	MinPrice     Money  `json:"minPrice"`
+	MaxPrice     Money  `json:"maxPrice"`
+	MinQuantity  Money  `json:"minQuantity"`
+	MaxQuantity  Money  `json:"maxQuantity"`
+	MinNotional  *Money `json:"minNotional"`
+	MaxNotional  Money  `json:"maxNotional"`
 }
 
-type marketsBody struct {
+type AssetInfo struct {
+	AssetID *ID    `json:"assetId"`
+	Code    string `json:"code"`
+	Scale   int    `json:"scale"`
+}
+
+type MarketCatalog struct {
 	Markets []MarketInfo `json:"markets"`
+	Assets  []AssetInfo  `json:"assets"`
 }
 
 // Status is the public GET /api/v2/status.
