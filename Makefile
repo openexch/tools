@@ -1,0 +1,13 @@
+.PHONY: test fast full
+test fast:
+	cd market-sim && go test -short ./...
+	cd obs-sampler && go test -short ./...
+	cd money-check && python3 -m unittest test_money_check
+	python3 -m unittest discover -s runtime-e2e -p 'test_*.py'
+
+full:
+	cd market-sim && go test -count=1 ./...
+	cd obs-sampler && go test -count=1 ./...
+	cd money-check && python3 -m unittest test_money_check
+	python3 -m unittest discover -s runtime-e2e -p 'test_*.py'
+	mvn -B -ntp -f tb-bench/pom.xml package
