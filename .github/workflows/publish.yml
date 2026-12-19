@@ -1,17 +1,5 @@
-# Publishes market-sim, the order-flow simulator, for the engine hosts: Ubuntu 24.04 on linux/amd64 and linux/arm64,
-# and money-check.pyz, the money check (Python 3, standard library only), once for every architecture (goarch all).
-# The package layout, manifest.json and checks are the ones cluster-tools and gateway publish with (.github/scripts/
-# package.py), so the console installs it the same way: it picks the file of its own architecture.
-#
-#   GHCR edge (push to main, workflow_dispatch): ghcr.io/openexch/tools-package:<full sha>, one OCI artifact holding
-#      market-sim-linux-amd64, market-sim-linux-arm64, money-check.pyz-linux-all and manifest.json. Every main commit
-#      is published; publishing is not deploying: the console deploys, and its edge channel takes the newest build. A dispatch re-runs
-#      main's head and only from main (a sha already published is only verified); `dry_run` builds, tests and packages
-#      both architectures into a local OCI layout and pushes nothing. Every job checks out the run's own commit
-#      (github.sha): no job builds a commit named by an input.
-#   Release (vX.Y.Z tag): the same package on GHCR under the tag's sha, and a GitHub Release with every file,
-#      SHA256SUMS and manifest.json uploaded last.
-#
+# Publish a GitHub Release and its GHCR package only for an annotated vX.Y.Z
+# pointing to a commit with green main CI. A dispatch verifies a local OCI layout.
 # Each architecture is vetted, tested, built and started on a native runner. The binary is static (CGO_ENABLED=0), so it
 # needs no glibc at all; package.py still refuses an ELF file whose machine is not its architecture's or that needs a
 # glibc symbol version newer than 2.39 (Ubuntu 24.04's glibc). market-sim speaks to the gateway, not the core money
@@ -20,14 +8,13 @@ name: publish
 
 on:
   push:
-    branches: [main]
     tags: ['v*']
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Build and test both architectures, package into a local OCI layout only; push nothing to GHCR
+        description: Must be true. Dispatches only verify packages. Push an annotated version tag to publish.
         required: true
-        default: false
+        default: true
         type: boolean
 
 permissions:
@@ -38,6 +25,9 @@ jobs:
   resolve:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     outputs:
       sha: ${{ steps.r.outputs.sha }}
       short_sha: ${{ steps.r.outputs.short_sha }}
@@ -56,6 +46,7 @@ jobs:
       - name: Resolve the build
         id: r
         env:
+          GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
@@ -64,21 +55,15 @@ jobs:
           PUSH_GHCR=false; RELEASE=false; TAG=""; VERSION=""
           case "$EVENT" in
             push)
-              SHA="${GITHUB_SHA}"; REF="${GITHUB_REF}"; PUSH_GHCR=true
-              if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-                # A release. A tag that is not vX.Y.Z is refused by the manifest step (package.py).
-                TAG="${GITHUB_REF#refs/tags/}"; VERSION="${TAG#v}"; CHANNEL=release; RELEASE=true
-              elif [ "${GITHUB_REF}" = refs/heads/main ]; then
-                CHANNEL=edge # the edge package of this main commit
-              else
-                refuse "a push publishes main or a v* tag, not ${GITHUB_REF}"
-              fi
+              SHA="${GITHUB_SHA}"; REF="${GITHUB_REF}"
+              bash .github/scripts/release-gate.sh "$REF" "$SHA"
+              TAG="${GITHUB_REF#refs/tags/}"; VERSION="${TAG#v}"; CHANNEL=release; PUSH_GHCR=true; RELEASE=true
               ;;
             workflow_dispatch)
               # A dispatch re-runs main's head: started from any other branch or tag, it is refused.
-              [ "${GITHUB_REF}" = refs/heads/main ] || refuse "a dispatch publishes main's head; it was started on ${GITHUB_REF}"
+              [ "${GITHUB_REF}" = refs/heads/main ] || refuse "a dispatch tests main's head; it was started on ${GITHUB_REF}"
               SHA="${GITHUB_SHA}"; REF=refs/heads/main; CHANNEL=edge
-              [ "${DRY_RUN}" = "true" ] || PUSH_GHCR=true
+              [ "${DRY_RUN}" = "true" ] || refuse "manual publication is disabled; push an annotated version tag"
               ;;
             *) refuse "unexpected event ${EVENT}" ;;
           esac
@@ -262,7 +247,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # GHCR: a dispatched edge build or a release. One OCI manifest, so the tag exists only when every layer is in. A sha is
+  # GHCR: a verified release. One OCI manifest, so the tag exists only when every layer is in. A sha is
   # published once: a tag that already exists is left as it is and only verified. Then the package is pulled back with
   # NO credentials and every file and both architectures are checked: the proof the package is public and whole.
   ghcr:
@@ -273,7 +258,9 @@ jobs:
     permissions:
       contents: read
       packages: write
+      actions: read
     env:
+      TAG: ${{ needs.resolve.outputs.tag }}
       REPOSITORY: ghcr.io/openexch/tools-package
       SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
       ARCHES: ${{ needs.resolve.outputs.package_arches }}
@@ -296,6 +283,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          GH_TOKEN="$GITHUB_TOKEN" bash .github/scripts/release-gate.sh "refs/tags/$TAG" "$SOURCE_SHA"
           AUTH="${RUNNER_TEMP}/ghcr-auth.json"
           printf '%s' "${GITHUB_TOKEN}" | oras login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin --registry-config "${AUTH}"
           STATE=$(python3 -I .github/scripts/package.py exists --repository "${REPOSITORY}" --registry-config "${AUTH}" --tag "${SOURCE_SHA}")
@@ -335,6 +323,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write
+      actions: read
     env:
       TAG: ${{ needs.resolve.outputs.tag }}
       SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
@@ -360,6 +349,7 @@ jobs:
             echo "::error::cannot tell whether a release for ${TAG} exists: ${OUT}"
             exit 1
           fi
+          bash .github/scripts/release-gate.sh "refs/tags/$TAG" "$SOURCE_SHA"
           gh release create "${TAG}" --repo "${GITHUB_REPOSITORY}" --verify-tag --title "${TAG}" \
             --notes "market-sim built from ${SOURCE_SHA} for linux/amd64 and linux/arm64 (static; Ubuntu 24.04), and money-check.pyz (Python 3, every architecture). manifest.json lists every file with its sha256, size and architecture; SHA256SUMS carries the same checksums."
           FILES=$(jq -r '.artifacts[].name' dl/pkg/files/manifest.json)
