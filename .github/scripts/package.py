@@ -39,7 +39,7 @@ MANIFEST = "manifest.json"
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 ARCHES = ("amd64", "arm64", "all")
 CHANNELS = ("edge", "release")
-VERSION_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+VERSION_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-rc\.[1-9][0-9]*)?$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 
 # The engine hosts run Ubuntu 24.04 on amd64 and arm64. A staged ELF file must be built for the architecture it is
@@ -203,8 +203,8 @@ def cmd_manifest(a):
     if a.channel not in CHANNELS:
         refuse(f"--channel must be one of {CHANNELS}, got {a.channel!r}")
     if a.channel == "release":
-        if not VERSION_RE.match(a.version or ""):
-            refuse(f"a release needs a version X.Y.Z, got {a.version!r}")
+        if not VERSION_RE.fullmatch(a.version or ""):
+            refuse(f"a release needs a version X.Y.Z or X.Y.Z-rc.N, got {a.version!r}")
         if a.tag != f"v{a.version}":
             refuse(f"a release's tag must be v{a.version}, got {a.tag!r}")
     elif a.version or a.tag:

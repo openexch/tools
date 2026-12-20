@@ -783,6 +783,13 @@ except Exception as e:print(json.dumps({'status':0,'error':str(e)}))
         memory_mb = (limits.get('memory_mb_by_role') or {}).get(name, (limits.get('memory_mb_by_role') or {}).get(role, limits['memory_mb']))
         shm_mb = (limits.get('shm_mb_by_role') or {}).get(role, limits['shm_mb'])
         cpus = limits['cpu_set_by_role'].get(role, self.m['cpu_set'])
+        if name in ENGINES or name == 'shadow0':
+            # Give the container access to a probe CPU for NodeEndpoint. Keep
+            # the JVM and its embedded/external driver on the original mask.
+            http_cpu = limits['cpu_set_by_role']['probe'][0]
+            command = ['/usr/bin/taskset', '-c', ','.join(map(str, cpus)), *command]
+            cpus = [*cpus, http_cpu]
+            environment = dict(environment or {}, NODE_HTTP_CPU_SET=str(http_cpu))
         if join is not None:
             namespaces = ['--network', 'container:' + join, '--ipc', 'container:' + join]
         else:

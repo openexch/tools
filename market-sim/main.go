@@ -58,7 +58,8 @@ func main() {
 	corsOrigin := flag.String("cors-origin", envOr("SIM_CORS_ORIGIN", ""), "browser origin asserted by the CORS canary, e.g. https://trade.example.com (required in run mode, no default)")
 	publicURL := flag.String("public-url", envOr("SIM_PUBLIC_URL", ""), "public gateway edge probed by the CORS canary (empty = local only)")
 	edgeWS := flag.String("edge-ws-url", envOr("SIM_EDGE_WS_URL", ""), "public market-data WS to watch, the path a visitor uses; empty registers edge_feed_fresh as a failing critical check (text SIM_EDGE_WS_URL not configured)")
-	bridgeHealth := flag.String("bridge-health-url", envOr("SIM_BRIDGE_HEALTH_URL", "http://127.0.0.1:9600/health"), "settlement bridge health endpoint; a HALTED bridge stops all money settlement and leaks holds; empty registers settlement_flowing as a failing critical check")
+	// Older Console launch specs still pass this flag. Never dial the supplied address.
+	flag.String("bridge-health-url", "", "deprecated and ignored (settlement is monitored by the host agent)")
 	anchorFile := flag.String("anchor-file", envOr("SIM_ANCHOR_FILE", "anchors.json"), "reference-price persistence file (empty = disabled)")
 	version := flag.Bool("version", false, "print the tools commit this binary was built from and exit")
 	features := flag.Bool("features", false, "print the supported simulator features and exit")
@@ -151,7 +152,7 @@ func main() {
 		}
 		log.Print("once check OK")
 	case "run":
-		hOpts := HealthOpts{Addr: *healthAddr, CORSOrigin: *corsOrigin, PublicURL: *publicURL, EdgeWSURL: *edgeWS, BridgeHealthURL: *bridgeHealth}
+		hOpts := HealthOpts{Addr: *healthAddr, CORSOrigin: *corsOrigin, PublicURL: *publicURL, EdgeWSURL: *edgeWS}
 		if err := run(ctx, &cfg, client, *source, *binanceURL, *globalOps, hOpts, *anchorFile); err != nil {
 			statsDone()
 			log.Fatalf("run failed: %v", err)
