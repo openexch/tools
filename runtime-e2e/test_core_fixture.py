@@ -1683,7 +1683,12 @@ class EngineExternalProfileTest(LifecycleBase):
             argv = create[role]
             entry = argv[argv.index('--entrypoint') + 1]
             with self.subTest(role=role):
-                self.assertEqual((entry, argv[-2]), ('sh', '-c'))      # a693555: --entrypoint java ... -jar
+                self.assertEqual(entry, '/usr/bin/taskset')
+                mask = ','.join(map(str, f.m['limits']['cpu_set_by_role'][role]))
+                http_cpu = str(f.m['limits']['cpu_set_by_role']['probe'][0])
+                self.assertEqual(argv[-5:-1], ['-c', mask, 'sh', '-c'])
+                self.assertIn('NODE_HTTP_CPU_SET=' + http_cpu, argv)
+                self.assertEqual(argv[argv.index('--cpuset-cpus') + 1], mask + ',' + http_cpu)
                 script = argv[-1]
                 d = '/dev/shm/aeron-' + role
                 order = ['rm -rf ' + d, 'mkdir -p ' + d,

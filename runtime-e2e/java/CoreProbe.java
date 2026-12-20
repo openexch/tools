@@ -331,7 +331,7 @@ public final class CoreProbe {
     }
 
     private void connect(final CoreCredentials credentials) {
-        connect(credentials.supplier());
+        connect(credentials.sessionSupplier());
     }
 
     private void connect(final io.aeron.security.CredentialsSupplier credentialsSupplier) {
@@ -372,7 +372,7 @@ public final class CoreProbe {
             case "class_mismatch" -> new CoreCredentials(good.sessionClass() == SessionClass.ADMIN ? SessionClass.GATEWAY
                     : SessionClass.ADMIN, good.keyId(), secret);
             default -> throw new IllegalArgumentException("mode must be legacy_none|unknown_key|wrong_secret|class_mismatch");
-        }).supplier();
+        }).sessionSupplier();
         try {
             connect(presented);
         } catch (final RuntimeException e) {

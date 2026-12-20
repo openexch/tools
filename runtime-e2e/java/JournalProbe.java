@@ -196,7 +196,7 @@ public final class JournalProbe {
                 .ingressChannel("aeron:udp?term-length=1m").egressChannel("aeron:udp?endpoint=" + need(args, "local") + ":0")
                 .egressListener(listener);
         if (credentials != null) {
-            context.credentialsSupplier(supplier(credentials));
+            context.credentialsSupplier(com.openexchange.cluster.auth.ClusterCredentials.decode(credentials).sessionSupplier());
         }
         try (AeronCluster cluster = AeronCluster.connect(context)) {
             final UnsafeBuffer buffer = new UnsafeBuffer(new byte[64]);
