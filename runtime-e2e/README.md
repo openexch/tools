@@ -273,3 +273,10 @@ Two plan sets on alternating nights: `nightly.py --alternate nightly-cut-embedde
 Tools has no CI workflow: run the unit tests (`python3 -m unittest discover -s runtime-e2e -p 'test_*.py'`) locally before pinning a harness commit for the nightly.
 
 It runs from a local systemd user timer, not CI. `systemd/` holds the service, the timeout drop-in and the timer (daily at 03:17); install steps and the environment to edit are in the comments of `systemd/runtime-e2e-nightly.service`.
+
+### Node HTTP affinity
+
+The Core, Match and replica test containers require /usr/bin/taskset.
+Place the first probe CPU on a physical core separate from all engine CPUs,
+including their SMT siblings. The container also admits this CPU for node HTTP.
+The JVM and media driver start on their original service mask.
