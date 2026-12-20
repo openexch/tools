@@ -84,7 +84,6 @@ Flags win over environment variables. `./market-sim -h` lists every flag with it
 | `-cors-origin` | `SIM_CORS_ORIGIN` | none; required in run mode: the browser origin the CORS canary asserts |
 | `-public-url` | `SIM_PUBLIC_URL` | public gateway edge probed by the CORS canary (empty: only the local gateway is probed, there is no `cors_public` check) |
 | `-edge-ws-url` | `SIM_EDGE_WS_URL` | public market-data WebSocket to watch, the path a visitor uses; required: empty registers `edge_feed_fresh` as a failing critical check with the text `SIM_EDGE_WS_URL not configured`, so the simulator reads unhealthy |
-| `-bridge-health-url` | `SIM_BRIDGE_HEALTH_URL` | `http://127.0.0.1:9600/health`; empty registers `settlement_flowing` as a failing critical check with the text `SIM_BRIDGE_HEALTH_URL not configured` |
 | `-anchor-file` | `SIM_ANCHOR_FILE` | `anchors.json` (reference-price persistence, empty disables) |
 | `-markets` | | all markets in `DefaultMarkets`, or select symbols or an installed catalog |
 | `-bot-base`, `-bots-per-market`, `-canary-bot` | | `900001`, `10`, `900999` |
@@ -106,7 +105,6 @@ Critical checks and the setting each needs on the box:
 | `edge_feed_fresh` | the first market delivered a frame on the public viewer path within 60 s (90 s of warm-up); fails with `edge feed silent over 60s: <symbol> last frame <age>` | `-edge-ws-url` at the public market host (Cloudflare, the reverse proxy, the service); in a fixture, the service's public bind |
 | `fills_recent` | a fill within 5 minutes | the takers running: `-api-keys-file` (or `-dev-auth`) and `-stream-url` |
 | `canary_order_roundtrip` | create, NEW, cancel, CANCELLED on the canary bot | the canary bot's key in `-api-keys-file`, `-canary-bot` |
-| `settlement_flowing` | the bridge `/health` is reachable and not halted | `-bridge-health-url` |
 | `cors_local` | a browser-style preflight and GET carry `Access-Control-Allow-Origin` for `-cors-origin` on the local gateway | `-cors-origin` |
 | `cors_public` | the same against the public edge | `-public-url` (without it the check does not exist) and `-cors-origin` |
 

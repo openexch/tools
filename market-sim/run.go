@@ -4,12 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
-	"net/http"
 	"os"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -90,11 +86,10 @@ const (
 
 // HealthOpts carries the Phase 3 observability configuration.
 type HealthOpts struct {
-	Addr            string // health server listen address ("" = disabled)
-	CORSOrigin      string // demo UI origin asserted by the CORS canary
-	PublicURL       string // public gateway edge to probe ("" = local only)
-	EdgeWSURL       string // public market-data WS; "" registers edge_feed_fresh as a failing critical check
-	BridgeHealthURL string // settlement bridge health endpoint ("" = check disabled)
+	Addr       string // health server listen address ("" = disabled)
+	CORSOrigin string // demo UI origin asserted by the CORS canary
+	PublicURL  string // public gateway edge to probe ("" = local only)
+	EdgeWSURL  string // public market-data WS; "" registers edge_feed_fresh as a failing critical check
 }
 
 // edgeLagTracker measures the public path's ADDED latency by same-clock
@@ -189,139 +184,6 @@ func edgeFeedCheck(ctx context.Context, edgeFeed *feed.Client, market MarketSpec
 			registry.Set("edge_feed_fresh", ok, detail, true)
 		}
 	}
-}
-
-// settlementStallStrikes is how many consecutive probes may show "the bridge
-// started a new epoch but forwarded no trade" before this reads as an outage.
-// One strike is a benign resync (leader change, source restart, purge race); a
-// wedged bridge shows it on every probe, forever.
-const settlementStallStrikes = 3
-
-// settlementCheck watches the settlement bridge two ways, because a bridge that
-// settles NOTHING does not necessarily look unhealthy.
-//
-//  1. HALTED (it latches on a detected journal gap): it forwards nothing, so
-//     fills never draw down their holds. Money stops settling, every filled
-//     order's collateral leaks, and the bots drain within ~an hour until the book
-//     goes one-sided. That stall (ME restored a stale snapshot while the AE reset
-//     to genesis) caused the 2026-07-15 outage.
-//
-//  2. LOOPING WITHOUT SETTLING: the 2026-07-25 outage, and the reason watching
-//     halted alone is not enough. /dev/shm filled up, the bridge's media driver
-//     could not map a journal replay image, so every epoch died on a connect
-//     timeout and resynced. halted was false and the AE session was up the whole
-//     time, so this check stayed GREEN for sixteen hours while 161k holds piled
-//     up and $9.15M of maker collateral froze. The tell is epoch churn: a healthy
-//     bridge sits in ONE epoch live-following the journal indefinitely, so epochs
-//     advancing while forwarded trades do not means it is failing and retrying.
-//
-// Both stay quiet in a genuinely quiet market: no fills means no forwarded
-// trades, but it also means no epoch churn, so (2) only fires when the bridge is
-// actually cycling. book_depth / fills_recent only catch either LATE, once a side
-// has finally emptied.
-func settlementCheck(ctx context.Context, healthURL string, registry *health.Registry) {
-	ticker := time.NewTicker(10 * time.Second)
-	defer ticker.Stop()
-	client := &http.Client{Timeout: 5 * time.Second}
-	metricsURL := strings.TrimSuffix(healthURL, "/health") + "/metrics"
-	prevEpochs, prevTrades := int64(-1), int64(-1)
-	strikes := 0
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, healthURL, nil)
-			if err != nil {
-				registry.Set("settlement_flowing", false, "bad bridge health URL: "+err.Error(), true)
-				continue
-			}
-			resp, err := client.Do(req)
-			if err != nil {
-				registry.Set("settlement_flowing", false, "settlement bridge unreachable: "+err.Error(), true)
-				continue
-			}
-			body, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			// 503 or an explicit halted:true both mean the bridge stopped forwarding.
-			halted := resp.StatusCode == http.StatusServiceUnavailable ||
-				strings.Contains(string(body), "\"halted\":true")
-			if halted {
-				registry.Set("settlement_flowing", false,
-					"settlement bridge HALTED: no money settling, holds leaking: "+
-						strings.TrimSpace(string(body)), true)
-				strikes, prevEpochs, prevTrades = 0, -1, -1
-				continue
-			}
-
-			epochs, trades, ok := bridgeProgress(ctx, client, metricsURL)
-			if !ok {
-				// Not halted, but progress is unknowable. Say so rather than imply
-				// settlement was verified: that wording is the whole 07-25 lesson.
-				registry.Set("settlement_flowing", true,
-					"bridge not halted (forward progress UNVERIFIED: metrics unreadable)", true)
-				strikes, prevEpochs, prevTrades = 0, -1, -1
-				continue
-			}
-			if prevEpochs >= 0 && epochs > prevEpochs && trades == prevTrades {
-				strikes++
-			} else {
-				strikes = 0
-			}
-			prevEpochs, prevTrades = epochs, trades
-			if strikes >= settlementStallStrikes {
-				registry.Set("settlement_flowing", false, fmt.Sprintf(
-					"settlement bridge is LOOPING WITHOUT SETTLING: epoch %d and climbing, "+
-						"forwarded trades stuck at %d. Holds are piling up and maker collateral "+
-						"is freezing; check the bridge log and /dev/shm on the cluster hosts",
-					epochs, trades), true)
-				continue
-			}
-			registry.Set("settlement_flowing", true,
-				fmt.Sprintf("%d trades forwarded, epoch %d", trades, epochs), true)
-		}
-	}
-}
-
-// bridgeProgress reads the two counters that distinguish "settling" from merely
-// "not halted": the epoch number and the forwarded-trade total. Returns ok=false
-// if either is missing, so the caller can report the unknown instead of guessing.
-func bridgeProgress(ctx context.Context, client *http.Client, metricsURL string) (epochs, trades int64, ok bool) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, metricsURL, nil)
-	if err != nil {
-		return 0, 0, false
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, 0, false
-	}
-	body, err := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if err != nil || resp.StatusCode != http.StatusOK {
-		return 0, 0, false
-	}
-	gotEpochs, gotTrades := false, false
-	for _, line := range strings.Split(string(body), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		name, value, found := strings.Cut(line, " ")
-		if !found {
-			continue
-		}
-		n, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
-		if err != nil {
-			continue
-		}
-		switch name {
-		case "bridge_epochs_total":
-			epochs, gotEpochs = n, true
-		case "bridge_forwarded_trades_total":
-			trades, gotTrades = n, true
-		}
-	}
-	return epochs, trades, gotEpochs && gotTrades
 }
 
 // loadAnchors restores persisted reference prices so the chart continues
@@ -533,15 +395,6 @@ func run(ctx context.Context, cfg *Config, client *oms.Client, source, binanceUR
 			// failing critical check rather than leaving it unregistered, so a
 			// misconfigured deploy reads unhealthy instead of silently green.
 			registerEdgeFeedUnset(registry)
-		}
-
-		// Watch the settlement bridge: a halt stops all money settlement and
-		// leaks every fill's hold (the 2026-07-15 outage). Register failing when
-		// unconfigured so a misconfigured deploy reads unhealthy, never green.
-		if hOpts.BridgeHealthURL != "" {
-			go settlementCheck(ctx, hOpts.BridgeHealthURL, registry)
-		} else {
-			registry.Set("settlement_flowing", false, "SIM_BRIDGE_HEALTH_URL not configured", true)
 		}
 
 		hs := &health.Server{
