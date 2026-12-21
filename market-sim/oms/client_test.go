@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -506,5 +507,12 @@ func TestDepositUnknownStaysUnknownAfterGatewayRefusal(t *testing.T) {
 	c2.Retry.Attempts = 2
 	if _, _, u, err := c2.DepositAttempt(context.Background(), 900001, 0, MustMoney("10"), nil); err != nil || u {
 		t.Fatalf("unknown=%v err=%v, want the resend's success to settle it", u, err)
+	}
+}
+
+// The manifest's gateway-api version is the one the REST base path names.
+func TestAPIPrefixNamesTheAPIVersion(t *testing.T) {
+	if want := "/api/v" + strconv.Itoa(APIVersion); APIPrefix != want {
+		t.Fatalf("APIPrefix %q, APIVersion %d names %q", APIPrefix, APIVersion, want)
 	}
 }

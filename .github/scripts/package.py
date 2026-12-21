@@ -9,7 +9,8 @@ JVM jar) has goarch "all" and is published once, for every architecture.
 Subcommands (all refuse rather than guess; a refusal exits non-zero with the reason on stderr):
   stage      copy dist/<f> to <out>/files/<f>-<goos>-<goarch> and record its entry in <out>/entries/<goarch>.json;
              an ELF file must be built for goarch and need no glibc newer than GLIBC_FLOOR
-  manifest   merge the staged entries into <pkg>/files/manifest.json with the build's identity and schema pin
+  manifest   merge the staged entries into <pkg>/files/manifest.json (contract 2) with the build's identity, what its
+             programs serve and read (provides; requires, checked against interfaces.json) and their settings
   verify     check a directory against its manifest.json: exactly the listed files, each sha256 and size
   sums       write SHA256SUMS for the artifact files of a package
   push       oras push a package directory as one OCI artifact (to a registry or a local OCI layout)
@@ -26,7 +27,6 @@ import shutil
 import struct
 import subprocess
 import sys
-import zipfile
 
 ARTIFACT_TYPE = "application/vnd.openexchange.component.v1+json"
 MANIFEST_MEDIA_TYPE = "application/vnd.openexchange.manifest.v1+json"
@@ -41,6 +41,27 @@ ARCHES = ("amd64", "arm64", "all")
 CHANNELS = ("edge", "release")
 VERSION_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-rc\.[1-9][0-9]*)?$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+
+# Manifest contract 2: what a package serves (provides: interface -> version) and reads or speaks to (requires: interface
+# -> inclusive [min, max]), the money schema sha256 beside money-wire, and every environment key its programs accept.
+CONTRACT = 2
+# Every interface a package may name. A name outside this set is refused, never passed on.
+INTERFACES = frozenset({
+    "money-wire", "order-wire", "me-journal", "order-journal", "cluster-auth", "core-behaviour", "match-behaviour",
+    "aeron-protocol", "config-status", "genesis-input", "genesis-activation", "bridge-cli", "engine-http",
+    "money-read-db", "market-history-db", "projection-db", "gateway-api",
+    "market-catalog", "reserved-position-limit", "nonzero-fill-quote", "ready-edge", "ready-edge-environment",
+    "market-sim-catalog",
+})
+MONEY_WIRE = "money-wire"
+SETTING_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+# The two programs of the tools package and how each states what it serves and reads: market-sim per architecture
+# (entries/market-sim-<arch>.describe, written on the native runner from `market-sim -describe` with the sha256 of the
+# binary it ran), money-check.pyz run here with --describe.
+SIMULATOR = "market-sim"
+MONEY_CHECK = "money-check.pyz-linux-all"
+DESCRIBE_KEYS = {"provides", "requires", "settings"}
 
 # The engine hosts run Ubuntu 24.04 on amd64 and arm64. A staged ELF file must be built for the architecture it is
 # staged as, and must not need a glibc symbol version newer than the one that release ships.
@@ -185,17 +206,143 @@ def cmd_stage(a):
     print(f"staged {len(entries)} files for {a.goos}/{a.goarch}")
 
 
-def simulator_catalog(entries_dir, artifacts):
-    digests = {e["name"]: e["sha256"] for e in artifacts}
-    for arch in ELF_MACHINE:
-        name = f"market-sim-linux-{arch}"
-        report = os.path.join(entries_dir, f"market-sim-catalog-v1-{arch}.sha256")
-        if name not in digests or not os.path.isfile(report):
-            return False
+def strict_json(text, what):
+    """One JSON value; a key given twice is refused, never the last one taken."""
+    def pairs(items):
+        keys = [k for k, _ in items]
+        if len(set(keys)) != len(keys):
+            refuse(f"{what}: a key is given twice")
+        return dict(items)
+    try:
+        return json.loads(text, object_pairs_hook=pairs)
+    except ValueError as e:
+        refuse(f"{what}: not JSON: {e}")
+
+
+def check_version(v, what):
+    if type(v) is not int or v < 1:
+        refuse(f"{what} must be a positive integer, got {v!r}")
+
+
+def check_provides(provides, where):
+    if not isinstance(provides, dict):
+        refuse(f"{where}: provides must be an object, got {provides!r}")
+    for name, version in provides.items():
+        if name not in INTERFACES:
+            refuse(f"{where}: provides an unknown interface {name!r}")
+        check_version(version, f"{where}: provides {name}")
+    return dict(provides)
+
+
+def check_requires(requires, where):
+    if not isinstance(requires, dict):
+        refuse(f"{where}: requires must be an object, got {requires!r}")
+    for name, span in requires.items():
+        if name not in INTERFACES:
+            refuse(f"{where}: requires an unknown interface {name!r}")
+        if not isinstance(span, list) or len(span) != 2:
+            refuse(f"{where}: requires {name} must be [min, max], got {span!r}")
+        check_version(span[0], f"{where}: requires {name} min")
+        check_version(span[1], f"{where}: requires {name} max")
+        if span[0] > span[1]:
+            refuse(f"{where}: requires {name} [{span[0]}, {span[1]}]: min is above max")
+    return {name: list(span) for name, span in requires.items()}
+
+
+def read_interfaces(path):
+    """The requires of interfaces.json: {"requires": {"<interface>": [min, max], ...}} and nothing else."""
+    with open(path) as f:
+        doc = strict_json(f.read(), path)
+    if not isinstance(doc, dict) or set(doc) != {"requires"}:
+        refuse(f"{path} must be an object with exactly one key, requires")
+    return check_requires(doc["requires"], path)
+
+
+def check_describe(d, where):
+    """A program's own statement: provides, requires, settings, and moneySchemaSha256 exactly when it speaks
+    money-wire."""
+    if not isinstance(d, dict) or not DESCRIBE_KEYS <= set(d) or set(d) - DESCRIBE_KEYS - {"moneySchemaSha256"}:
+        refuse(f"{where} describes itself with keys {sorted(d) if isinstance(d, dict) else d!r}, "
+               f"want {sorted(DESCRIBE_KEYS)} and moneySchemaSha256 with money-wire")
+    out = {"provides": check_provides(d["provides"], where), "requires": check_requires(d["requires"], where)}
+    settings = d["settings"]
+    if not isinstance(settings, list) or len(set(map(str, settings))) != len(settings) or \
+            not all(isinstance(k, str) and SETTING_RE.match(k) for k in settings):
+        refuse(f"{where}: settings must be distinct environment keys, got {settings!r}")
+    out["settings"] = sorted(settings)
+    speaks_money = MONEY_WIRE in out["provides"] or MONEY_WIRE in out["requires"]
+    if speaks_money != ("moneySchemaSha256" in d):
+        refuse(f"{where}: moneySchemaSha256 goes with money-wire and only with it")
+    if speaks_money:
+        if not SHA256_RE.match(d["moneySchemaSha256"] if isinstance(d["moneySchemaSha256"], str) else ""):
+            refuse(f"{where}: moneySchemaSha256 must be 64 hex, got {d['moneySchemaSha256']!r}")
+        out["moneySchemaSha256"] = d["moneySchemaSha256"]
+    return out
+
+
+def describe_simulator(entries_dir, digests, arches):
+    """market-sim's statement, the same from every architecture's binary, each bound to the digest of the file staged."""
+    found = None
+    elf = [arch for arch in arches if arch in ELF_MACHINE]
+    if not elf:
+        refuse(f"no architecture with a {SIMULATOR} binary is staged")
+    for arch in elf:
+        name = f"{SIMULATOR}-linux-{arch}"
+        report = os.path.join(entries_dir, f"{SIMULATOR}-{arch}.describe")
+        if name not in digests:
+            refuse(f"the package carries no {name}")
+        if not os.path.isfile(report):
+            refuse(f"{report} is missing: {name} has not described itself")
         with open(report) as f:
-            if f.read().strip() != digests[name]:
-                refuse(f"catalog capability report does not match {name}")
-    return True
+            doc = strict_json(f.read(), report)
+        if not isinstance(doc, dict) or set(doc) != {"sha256", "describe"}:
+            refuse(f"{report} must be an object with exactly sha256 and describe")
+        if doc["sha256"] != digests[name]:
+            refuse(f"{report} describes the file {doc['sha256']!r}, not the staged {name} {digests[name]}")
+        d = check_describe(doc["describe"], name)
+        if found is not None and d != found:
+            refuse(f"the {SIMULATOR} builds describe themselves differently: {d} and {found}")
+        found = d
+    return found
+
+
+def describe_money_check(files_dir, names):
+    """money-check.pyz's statement: the staged file itself run with --describe."""
+    if MONEY_CHECK not in names:
+        refuse(f"the package carries no {MONEY_CHECK}")
+    try:
+        r = subprocess.run([sys.executable, "-I", os.path.join(files_dir, MONEY_CHECK), "--describe"],
+                           capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        refuse(f"{MONEY_CHECK} --describe did not run: {e}")
+    if r.returncode != 0:
+        refuse(f"{MONEY_CHECK} --describe exited {r.returncode}: {r.stderr.strip()[-300:]}")
+    return check_describe(strict_json(r.stdout, f"{MONEY_CHECK} --describe"), MONEY_CHECK)
+
+
+def interfaces_of(describes, interfaces_path):
+    """(provides, requires, moneySchemaSha256 or None, settings) of the whole package. Two programs never provide one
+    interface, two programs that read one interface read the same range, and interfaces.json's requires are exactly
+    what the programs read: anything else is refused."""
+    provides, read, settings, money = {}, {}, set(), set()
+    for name, d in describes:
+        for k, v in d["provides"].items():
+            if k in provides:
+                refuse(f"{k} is provided by two programs of the package")
+            provides[k] = v
+        for k, v in d["requires"].items():
+            if read.setdefault(k, v) != v:
+                refuse(f"the programs of the package read {k} in different ranges: {read[k]} and {v}")
+        settings.update(d["settings"])
+        if "moneySchemaSha256" in d:
+            money.add(d["moneySchemaSha256"])
+    if len(money) > 1:
+        refuse(f"the programs of the package were built with different money schemas: {sorted(money)}")
+    requires = read_interfaces(interfaces_path)
+    if requires != read:
+        refuse(f"{interfaces_path} requires {dict(sorted(requires.items()))}, "
+               f"the programs read {dict(sorted(read.items()))}")
+    return (dict(sorted(provides.items())), dict(sorted(requires.items())), next(iter(money), None), sorted(settings))
 
 
 def cmd_manifest(a):
@@ -215,6 +362,8 @@ def cmd_manifest(a):
         refuse(f"--run-id must be numeric, got {a.run_id!r}")
     if not a.sha.startswith(a.short_sha or "-") or len(a.short_sha) < 7:
         refuse(f"--short-sha {a.short_sha!r} is not a prefix of {a.sha}")
+    if a.repo != "tools":
+        refuse(f"this script writes the tools package's manifest, not {a.repo!r}")
 
     entries_dir = os.path.join(a.pkg, "entries")
     files_dir = os.path.join(a.pkg, "files")
@@ -231,6 +380,7 @@ def cmd_manifest(a):
         refuse("artifact names collide")
 
     m = {
+        "contract": CONTRACT,
         "repo": a.repo,
         "sha": a.sha,
         "shortSha": a.short_sha,
@@ -241,26 +391,14 @@ def cmd_manifest(a):
         "builtAt": a.built_at,
         "runId": a.run_id,
     }
-    if a.no_money_schema:
-        if a.money_version is not None or a.money_ref or a.money_sha256:
-            refuse("--no-money-schema with a money schema pin")
-    else:
-        if a.money_version is None or a.money_version < 1:
-            refuse("--money-version must be a positive integer")
-        check_sha(a.money_ref, "--money-ref")
-        if not re.match(r"^[0-9a-f]{64}$", a.money_sha256 or ""):
-            refuse(f"--money-sha256 must be 64 hex, got {a.money_sha256!r}")
-        m["moneySchemaVersion"] = a.money_version
-        m["moneySchemaSha256"] = a.money_sha256
-        m["moneySchemaRef"] = a.money_ref
-    name = "money-check.pyz-linux-all"
-    if a.repo == "tools" and name in names:
-        with zipfile.ZipFile(os.path.join(files_dir, name)) as tool:
-            marker = "market-catalog-v1"
-            if marker in tool.namelist() and tool.read(marker) == b"1\n":
-                m["features"] = [marker]
-    if a.repo == "tools" and simulator_catalog(entries_dir, artifacts):
-        m.setdefault("features", []).append("market-sim-catalog-v1")
+    describes = [(SIMULATOR, describe_simulator(entries_dir, {e["name"]: e["sha256"] for e in artifacts}, want)),
+                 (MONEY_CHECK, describe_money_check(files_dir, names))]
+    provides, requires, money_sha256, settings = interfaces_of(describes, a.interfaces)
+    m["provides"] = provides
+    m["requires"] = requires
+    if money_sha256 is not None:
+        m["moneySchemaSha256"] = money_sha256
+    m["settings"] = settings
     m["artifacts"] = artifacts
 
     path = os.path.join(files_dir, MANIFEST)
@@ -417,10 +555,7 @@ def main():
     s.add_argument("--version", default="")
     s.add_argument("--built-at", required=True)
     s.add_argument("--run-id", required=True)
-    s.add_argument("--money-version", type=int)
-    s.add_argument("--money-ref")
-    s.add_argument("--money-sha256")
-    s.add_argument("--no-money-schema", action="store_true")
+    s.add_argument("--interfaces", required=True, help="the repository's interfaces.json (the requires ranges)")
     s.set_defaults(fn=cmd_manifest)
 
     s = sub.add_parser("verify")

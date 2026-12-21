@@ -1,0 +1,9 @@
+{
+  "requires": {
+    "bridge-cli": [1, 1],
+    "engine-http": [1, 1],
+    "gateway-api": [2, 2],
+    "money-read-db": [2, 2],
+    "money-wire": [12, 12]
+  }
+}

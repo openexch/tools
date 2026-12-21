@@ -62,14 +62,14 @@ func main() {
 	flag.String("bridge-health-url", "", "deprecated and ignored (settlement is monitored by the host agent)")
 	anchorFile := flag.String("anchor-file", envOr("SIM_ANCHOR_FILE", "anchors.json"), "reference-price persistence file (empty = disabled)")
 	version := flag.Bool("version", false, "print the tools commit this binary was built from and exit")
-	features := flag.Bool("features", false, "print the supported simulator features and exit")
+	describe := flag.Bool("describe", false, "print what this build serves and speaks and the environment keys it reads (one JSON object) and exit")
 	flag.Parse()
 	if *version {
 		printVersion()
 		return
 	}
-	if *features {
-		fmt.Println("market-sim-catalog-v1")
+	if *describe {
+		printDescribe()
 		return
 	}
 	if err := cfg.SelectMarkets(*markets); err != nil {
@@ -163,7 +163,9 @@ func main() {
 	}
 }
 
+// envOr is the one reader of the environment: every key it is asked for is recorded as a setting (-describe).
 func envOr(key, def string) string {
+	settingKeys[key] = true
 	if v := os.Getenv(key); v != "" {
 		return v
 	}

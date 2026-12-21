@@ -44,6 +44,11 @@ jobs:
           go vet ./...
           go build -o market-sim .
           go test ./...
+      # The package manifest, written from this market-sim and a money-check.pyz built from this tree
+      - name: package.py
+        env:
+          MARKET_SIM_BIN: ${{ github.workspace }}/market-sim/market-sim
+        run: python3 -m unittest discover -s .github/scripts -p 'test_package.py'
       - name: obs-sampler
         working-directory: obs-sampler
         run: |
@@ -61,8 +66,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Compile
         run: python3 -m compileall -q money-check runtime-e2e
+      - name: Fetch the money schema money-check is pinned to
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash money-check/fetch_money_schema.sh "${RUNNER_TEMP}/money-schema.xml"
       - name: money-check
         working-directory: money-check
+        env:
+          MONEY_CHECK_SCHEMA_XML: ${{ runner.temp }}/money-schema.xml
         run: python3 -m unittest test_money_check
       - name: money-check.pyz builds and starts
         run: money-check/build_pyz.sh "${RUNNER_TEMP}/money-check.pyz"

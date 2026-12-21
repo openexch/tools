@@ -58,12 +58,30 @@ def build_arg_parser():
                        "core_release_backlog, and reads the money journal head conservation is judged at")
     p.add_argument("--zero-hold-users", default=None,
                   help="users that must hold nothing at all, e.g. 900000-900999 (the simulator's own)")
-    p.add_argument("--stable-retries", type=int, default=int(os.environ.get("MONEY_CHECK_STABLE_RETRIES", 5)),
+    p.add_argument("--stable-retries", type=int, default=setting("MONEY_CHECK_STABLE_RETRIES"),
                   help="stable-read attempts before UNSTABLE (default 5, MONEY_CHECK_STABLE_RETRIES)")
-    p.add_argument("--stable-wait-ms", type=int, default=int(os.environ.get("MONEY_CHECK_STABLE_WAIT_MS", 1000)),
+    p.add_argument("--stable-wait-ms", type=int, default=setting("MONEY_CHECK_STABLE_WAIT_MS"),
                   help="wait between attempts (default 1000, MONEY_CHECK_STABLE_WAIT_MS)")
     p.add_argument("--json", action="store_true", help="emit one JSON object")
+    p.add_argument("--describe", action="store_true",
+                  help="print what this build serves and reads and the environment keys it accepts (one JSON object) "
+                       "and exit")
     return p
+
+
+def setting(key):
+    """The integer value of an environment key of core_expected.SETTINGS, its default when unset: the one reader of the
+    environment, so SETTINGS is every key money_check accepts."""
+    return int(os.environ.get(key, core_expected.SETTINGS[key]))
+
+
+def describe():
+    """What the package manifest is written from: the interfaces this build serves (provides) and reads (requires, an
+    inclusive [min, max] range each), the sha256 of the money schema its names are taken from, and its settings."""
+    return {"provides": dict(core_expected.PROVIDES),
+            "requires": {k: list(v) for k, v in core_expected.REQUIRES.items()},
+            "moneySchemaSha256": core_expected.MONEY_SCHEMA["sha256"],
+            "settings": sorted(core_expected.SETTINGS)}
 
 
 def core_env(args, tool_key, admin_key):
@@ -183,6 +201,9 @@ def main(argv=None):
         args = build_arg_parser().parse_args(argv)
     except SystemExit as e:
         return e.code
+    if args.describe:
+        print(json.dumps(describe(), sort_keys=True))
+        return 0
     return core_main(args)
 
 
