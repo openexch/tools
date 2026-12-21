@@ -14,6 +14,10 @@ import (
 	"time"
 )
 
+// APIVersion is the version of the gateway API this client speaks (gateway-api in the package manifest): the REST
+// base path is /api/v<APIVersion>.
+const APIVersion = 2
+
 // APIPrefix is the gateway REST base path.
 const APIPrefix = "/api/v2"
 

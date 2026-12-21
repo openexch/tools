@@ -93,11 +93,20 @@ which), `1` operational error (a missing setting, the core unreachable, `CoreDum
 mapped to 1, never to 3). Only `0` is green; `--zero-hold-users` is the one check that exists only when its flag is given
 (the observation verdict requires it in each quiesce document when `OBS_ZERO_HOLD_USERS` is set).
 
+`python3 -I money-check.pyz --describe` prints one JSON object, what the package manifest is written from: the interfaces
+it serves (`provides`) and reads (`requires`, an inclusive `[min, max]` range each: the core money schema its order names
+are taken from, core-bridge.jar's `dump` and `order-dump` answers, the members' `/metrics`, the money projector's
+tables), the sha256 of that money schema, and the environment keys it reads (`settings`).
+
 ## Tests
 
 ```bash
 python3 -m unittest test_money_check
 ```
+
+The order names are pinned to one core money schema (`MONEY_SCHEMA` in `core_expected.py`). `fetch_money_schema.sh <file>`
+fetches that file; with `MONEY_CHECK_SCHEMA_XML=<file>` the tests compare its sha256, version and enum names with the pin
+(CI always does; without it those cases skip).
 
 ## CoreDump
 

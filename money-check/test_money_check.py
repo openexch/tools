@@ -15,6 +15,8 @@ import shutil
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -24,6 +26,85 @@ from money_check import (  # noqa: E402
     core_env,
     main,
 )
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+class PackageStatement(unittest.TestCase):
+    """--describe is what the package manifest is written from: the build's own constants, and every environment key
+    the program reads."""
+
+    def describe(self):
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = main(["--describe"])
+        self.assertEqual(code, 0)
+        return json.loads(out.getvalue())
+
+    def test_describe_states_the_constants(self):
+        self.assertEqual(self.describe(), {
+            "provides": {"market-catalog": 1},
+            "requires": {"money-wire": [12, 12], "bridge-cli": [1, 1], "engine-http": [1, 1], "money-read-db": [2, 2]},
+            "moneySchemaSha256": core_expected.MONEY_SCHEMA["sha256"],
+            "settings": ["MONEY_CHECK_STABLE_RETRIES", "MONEY_CHECK_STABLE_WAIT_MS"],
+        })
+        self.assertEqual(self.describe()["provides"], core_expected.PROVIDES)
+        self.assertEqual(self.describe()["requires"], {k: list(v) for k, v in core_expected.REQUIRES.items()})
+
+    def test_the_money_wire_range_is_the_pinned_schema(self):
+        version = core_expected.MONEY_SCHEMA["version"]
+        self.assertEqual(core_expected.REQUIRES["money-wire"], (version, version))
+
+    def test_every_setting_is_read(self):
+        with mock.patch.dict(os.environ, {k: str(v + 7) for k, v in core_expected.SETTINGS.items()}):
+            args = build_arg_parser().parse_args([])
+        self.assertEqual((args.stable_retries, args.stable_wait_ms),
+                         (core_expected.SETTINGS["MONEY_CHECK_STABLE_RETRIES"] + 7,
+                          core_expected.SETTINGS["MONEY_CHECK_STABLE_WAIT_MS"] + 7))
+        with mock.patch.dict(os.environ, clear=True):
+            args = build_arg_parser().parse_args([])
+        self.assertEqual((args.stable_retries, args.stable_wait_ms), (5, 1000))
+
+    def test_the_environment_is_read_only_through_setting(self):
+        """setting() is the one reader of a key; core_expected only hands the whole environment on to the two reads."""
+        reads = {}
+        for name in ("money_check.py", "core_expected.py"):
+            with open(os.path.join(HERE, name)) as f:
+                reads[name] = [line.strip() for line in f if "os.environ" in line or "getenv" in line]
+        self.assertEqual(reads, {
+            "money_check.py": ["return int(os.environ.get(key, core_expected.SETTINGS[key]))"],
+            "core_expected.py": ["env = dict(os.environ)"],
+        })
+
+
+class MoneySchemaPin(unittest.TestCase):
+    """The names money-check refuses everything else by are the pinned money schema's: the file itself (fetched by CI
+    from MONEY_SCHEMA's blob into MONEY_CHECK_SCHEMA_XML) has the pinned sha256, version and enum names."""
+
+    def setUp(self):
+        path = os.environ.get("MONEY_CHECK_SCHEMA_XML")
+        if not path:
+            if os.environ.get("GITHUB_ACTIONS"):
+                self.fail("MONEY_CHECK_SCHEMA_XML is not set: CI fetches the pinned money schema for this test")
+            self.skipTest("MONEY_CHECK_SCHEMA_XML not set")
+        with open(path, "rb") as f:
+            self.data = f.read()
+
+    def test_the_file_is_the_pinned_one(self):
+        import hashlib
+        self.assertEqual(hashlib.sha256(self.data).hexdigest(), core_expected.MONEY_SCHEMA["sha256"])
+        root = ET.fromstring(self.data)
+        self.assertEqual((root.get("id"), root.get("version")), ("2", str(core_expected.MONEY_SCHEMA["version"])))
+
+    def test_the_names_are_the_schema_enums(self):
+        root = ET.fromstring(self.data)
+        enums = {e.get("name"): {v.get("name") for v in e.iter("validValue")} for e in root.iter("enum")}
+        self.assertEqual(enums["OrderStatus"], core_expected.ORDER_STATUSES)
+        self.assertEqual(enums["Side"], core_expected.ORDER_SIDES)
+        self.assertEqual(enums["OrderType"], core_expected.ORDER_TYPES)
+        self.assertEqual(enums["TimeInForce"], core_expected.ORDER_TIFS)
 
 class SourceSelection(unittest.TestCase):
     """The core is the only ledger source and no flag chooses one: --store and the flags of the retired Redis and OMS

@@ -82,7 +82,23 @@ TIMEOUT_TEXT = "CoreDump timeout"
 # The exit codes of a core sweep (1 is the operational error, 64 the usage error, both raised by money_check.py)
 EXIT_OK, EXIT_VIOLATED, EXIT_UNSTABLE, EXIT_INDETERMINATE = 0, 2, 3, 4
 UNSTABLE_TEXT = "the dump, the order snapshot or the funding source changed between two reads"
+# The environment keys money_check reads, each with its default: the only ones (the package manifest lists them)
 SETTINGS = {"MONEY_CHECK_STABLE_RETRIES": 5, "MONEY_CHECK_STABLE_WAIT_MS": 1000}
+# The core money schema the names above are taken from (ORDER_STATUSES, ORDER_SIDES, ORDER_TYPES, ORDER_TIFS):
+# money-schema.xml of openexch/core at this git blob. The tests read that file and compare its sha256, its version and
+# its enum names with these.
+MONEY_SCHEMA = {"repo": "openexch/core", "path": "core-common/src/main/resources/sbe/money-schema.xml",
+                "blob": "ccee8c9dd249f92899b9c3783a75992dc335317c",
+                "sha256": "5e3e59148ec72438805f6ae872315e4a1de49fe94da9c3a93e39425c18850a00", "version": 12}
+# What this checker serves and reads, as the package manifest states it (money_check.py --describe). A requires entry is
+# the inclusive range of versions of an interface the readers in this file accept.
+PROVIDES = {"market-catalog": 1}            # judges an installed catalog (money_catalog, CATALOG_COUNTERS)
+REQUIRES = {
+    "money-wire": (MONEY_SCHEMA["version"], MONEY_SCHEMA["version"]),   # the order names order-dump prints
+    "bridge-cli": (1, 1),                   # core-bridge.jar dump and order-dump: DUMP_KEYS, ORDER_DUMP_KEYS, ORDER_KEYS
+    "engine-http": (1, 1),                  # the core members' /metrics series: COUNTER_SERIES
+    "money-read-db": (2, 2),                # the money projector's money_journal, money_journal_pruned(_totals), money_catalog
+}
 # The JVM options every Aeron client on Java 21 needs (Agrona's buffers and Aeron's channels reach into the JDK)
 JVM_FLAGS = ["--add-opens", "java.base/jdk.internal.misc=ALL-UNNAMED", "--add-opens", "java.base/sun.nio.ch=ALL-UNNAMED",
              "--add-opens", "java.base/java.nio=ALL-UNNAMED"]

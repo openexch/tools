@@ -27,7 +27,7 @@ Gateway side: `GATEWAY_AUTH_MODES` and `STREAM_AUTH_MODES` include `api-key`, wi
 
 ## Installed market catalogs
 
-Run `market-sim -features` to check for `market-sim-catalog-v1`. Use `-markets=catalog:marketId:SYMBOL:baseAssetId:quoteAssetId,...` with the complete installed catalog. Market IDs and asset IDs are independent. This example has BTC at asset 0 and USD at asset 4.
+A build that binds an installed catalog lists `market-sim-catalog` in `market-sim -describe` (see below). Use `-markets=catalog:marketId:SYMBOL:baseAssetId:quoteAssetId,...` with the complete installed catalog. Market IDs and asset IDs are independent. This example has BTC at asset 0 and USD at asset 4.
 
 ```text
 -markets=catalog:1:BTC-USD:0:4,2:DOGE-USD:1:4,3:ETH-USD:2:4,4:SOL-USD:3:4,5:XRP-USD:5:4
@@ -61,6 +61,10 @@ The window is `-keyed-window`; 0 means the gateway's `idempotencyWindowMs`. Ever
 ## Configuration
 
 Flags win over environment variables. `./market-sim -h` lists every flag with its default.
+
+`./market-sim -describe` prints one JSON object: the interfaces the build serves (`provides`, here `market-sim-catalog`)
+and speaks (`requires`, here `gateway-api` as an inclusive `[min, max]` range) and every environment key it reads
+(`settings`). The package manifest is written from it.
 
 | Flag | Env | Default |
 |---|---|---|

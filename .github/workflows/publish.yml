@@ -2,8 +2,9 @@
 # pointing to a commit with green main CI. A dispatch verifies a local OCI layout.
 # Each architecture is vetted, tested, built and started on a native runner. The binary is static (CGO_ENABLED=0), so it
 # needs no glibc at all; package.py still refuses an ELF file whose machine is not its architecture's or that needs a
-# glibc symbol version newer than 2.39 (Ubuntu 24.04's glibc). market-sim speaks to the gateway, not the core money
-# schema, so its manifest names no money schema.
+# glibc symbol version newer than 2.39 (Ubuntu 24.04's glibc). The manifest (contract 2) is written from what the two
+# programs state about themselves (market-sim -describe on each native runner, money-check.pyz --describe) and refused
+# unless interfaces.json's requires are exactly what they read.
 name: publish
 
 on:
@@ -148,10 +149,10 @@ jobs:
         run: |
           set -euo pipefail
           python3 -I .github/scripts/package.py stage --dist dist --out package --files market-sim --goarch "${ARCH}"
-          # Each native runner checks its binary and records the digest of
-          # the file it checked. Only both matching reports enable the feature.
-          ./dist/market-sim -features | grep -Fx market-sim-catalog-v1
-          sha256sum dist/market-sim | cut -d' ' -f1 > "package/entries/market-sim-catalog-v1-${ARCH}.sha256"
+          # Each native runner runs its binary's -describe and records it with the digest of the file it ran: the
+          # manifest is written only from reports of the staged files, and both architectures must say the same.
+          jq -n --arg sha "$(sha256sum dist/market-sim | cut -d' ' -f1)" --argjson describe "$(./dist/market-sim -describe)" \
+            '{sha256: $sha, describe: $describe}' > "package/entries/market-sim-${ARCH}.describe"
 
       - name: Hand the package to the publishing jobs
         uses: actions/upload-artifact@v4
@@ -175,8 +176,15 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Fetch the money schema money-check is pinned to
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash money-check/fetch_money_schema.sh "${RUNNER_TEMP}/money-schema.xml"
+
       - name: money-check tests
         working-directory: money-check
+        env:
+          MONEY_CHECK_SCHEMA_XML: ${{ runner.temp }}/money-schema.xml
         run: python3 -m unittest test_money_check
 
       - name: money-check.pyz build, start and stage
@@ -208,6 +216,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # cone mode: the files at the root (interfaces.json) come with the directory
           sparse-checkout: .github/scripts
 
       - name: Collect the staged architectures
@@ -235,8 +244,8 @@ jobs:
           python3 -I .github/scripts/package.py manifest --pkg pkg "${ARCH_ARGS[@]}" \
             --repo "${COMPONENT}" --sha "${SOURCE_SHA}" --short-sha "${SHORT_SHA}" --ref "${REF}" --tag "${TAG}" \
             --channel "${CHANNEL}" --version "${VERSION}" --built-at "${BUILT_AT}" --run-id "${GITHUB_RUN_ID}" \
-            --no-money-schema
-          jq -e '.features | index("market-sim-catalog-v1") != null' pkg/files/manifest.json
+            --interfaces interfaces.json
+          jq -e '.contract == 2 and .provides["market-sim-catalog"] == 1' pkg/files/manifest.json
           python3 -I .github/scripts/package.py sums pkg/files --out SHA256SUMS
 
       - name: Round-trip through a local OCI layout
