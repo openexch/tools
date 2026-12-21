@@ -164,6 +164,9 @@ class ReplicaFixtureTest(unittest.TestCase):
         self.assertEqual(env['REPLICA_SHADOW_BUFFER_MB'], '64')
         self.assertEqual(env['SHADOW_RETAIN_N'], '3')
         self.assertTrue(env['CORE_AUTH_CREDENTIAL'].startswith('41:REPLICA:'))
+        # the members' key table, the replica's own key included
+        self.assertEqual(env['CORE_AUTH_KEYS'], f.engine_env('ae', 0)['CORE_AUTH_KEYS'])
+        self.assertIn(env['CORE_AUTH_CREDENTIAL'] + '::', env['CORE_AUTH_KEYS'])
         nodes = f.m['nodes']
         self.assertEqual(env['SHADOW_PULL_SOURCES'], ','.join(f'{nodes[f"ae{i}"]}:{19300 + i * 100 + 1}' for i in range(3)))
         self.assertEqual(env['CLUSTER_ADDRESSES'], ','.join(nodes[f'ae{i}'] for i in range(3)))
