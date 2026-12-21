@@ -1,6 +1,6 @@
 # Publish a GitHub Release and its GHCR package only for an annotated vX.Y.Z or vX.Y.Z-rc.N
-# pointing to a commit with green main CI. A dispatch verifies a local OCI layout; with dry_run unchecked and a full
-# main commit sha it publishes an Edge package to GHCR, never a tag or a GitHub Release.
+# pointing to a commit with green main CI. A dispatch verifies a local OCI layout; with dry_run unchecked and the
+# full sha of main's head it publishes an Edge package to GHCR, never a tag or a GitHub Release.
 # Each architecture is vetted, tested, built and started on a native runner. The binary is static (CGO_ENABLED=0), so it
 # needs no glibc at all; package.py still refuses an ELF file whose machine is not its architecture's or that needs a
 # glibc symbol version newer than 2.39 (Ubuntu 24.04's glibc). The manifest (contract 2) is written from what the two
@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Full main commit SHA for Edge publication. Dry runs also accept main, the branch's head.
+        description: Full SHA of main's head, the only commit a dispatch builds. Dry runs also accept main.
         required: true
         default: main
         type: string
@@ -56,8 +56,6 @@ jobs:
       built_at: ${{ steps.r.outputs.built_at }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '1' }} # a dispatched commit must be on main's history
 
       - name: Resolve the build
         id: r
@@ -77,16 +75,12 @@ jobs:
               TAG="${GITHUB_REF#refs/tags/}"; VERSION="${TAG#v}"; CHANNEL=release; PUSH_GHCR=true; RELEASE=true
               ;;
             workflow_dispatch)
-              # The workflow and its scripts are main's: started from any other branch or tag, a dispatch is refused.
-              [ "${GITHUB_REF}" = refs/heads/main ] || refuse "a dispatch runs from main; it was started on ${GITHUB_REF}"
-              if [ "${INPUT_REF}" = main ]; then
-                SHA="${GITHUB_SHA}"
-              else
-                [[ "${INPUT_REF}" =~ ^[0-9a-f]{40}$ ]] || refuse "ref '${INPUT_REF}' is neither main nor a full 40-hex commit sha"
-                SHA="${INPUT_REF}"
-              fi
-              git merge-base --is-ancestor "${SHA}" "${GITHUB_SHA}" || refuse "${SHA} is not on main's history"
-              REF=refs/heads/main; CHANNEL=edge
+              # A dispatch builds main's head: started from any other branch or tag, it is refused. ref selects nothing,
+              # it states the commit the person means to publish.
+              [ "${GITHUB_REF}" = refs/heads/main ] || refuse "a dispatch builds main's head; it was started on ${GITHUB_REF}"
+              SHA="${GITHUB_SHA}"; REF=refs/heads/main; CHANNEL=edge
+              [ "${INPUT_REF}" = "${SHA}" ] || { [ "${DRY_RUN}" = "true" ] && [ "${INPUT_REF}" = main ]; } \
+                || refuse "ref '${INPUT_REF}' is not main's head ${SHA}; Edge publishes only main's head, named by its full 40-hex sha (a dry run also accepts main)"
               if [ "${DRY_RUN}" != "true" ]; then
                 CI_RUN=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=${SHA}&per_page=1" --jq '.workflow_runs[0].id // empty')
                 [ -n "${CI_RUN}" ] || refuse "${SHA} has no ci.yml run of a push to main"
@@ -131,15 +125,6 @@ jobs:
       ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.resolve.outputs.sha }}
-
-      # The packaging scripts come from the workflow's own commit: a dispatch may build an older main commit.
-      - name: Check out the packaging scripts
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: .ci
-          sparse-checkout: .github/scripts
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -180,7 +165,7 @@ jobs:
       - name: Stage the package
         run: |
           set -euo pipefail
-          python3 -I .ci/.github/scripts/package.py stage --dist dist --out package --files market-sim --goarch "${ARCH}"
+          python3 -I .github/scripts/package.py stage --dist dist --out package --files market-sim --goarch "${ARCH}"
           # Each native runner runs its binary's -describe and records it with the digest of the file it ran: the
           # manifest is written only from reports of the staged files, and both architectures must say the same.
           jq -n --arg sha "$(sha256sum dist/market-sim | cut -d' ' -f1)" --argjson describe "$(./dist/market-sim -describe)" \
@@ -203,15 +188,6 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.resolve.outputs.sha }}
-
-      # The packaging scripts come from the workflow's own commit: a dispatch may build an older main commit.
-      - name: Check out the packaging scripts
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: .ci
-          sparse-checkout: .github/scripts
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -233,7 +209,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist-all
           money-check/build_pyz.sh dist-all/money-check.pyz
-          python3 -I .ci/.github/scripts/package.py stage --dist dist-all --out package-all --files money-check.pyz --goarch all
+          python3 -I .github/scripts/package.py stage --dist dist-all --out package-all --files money-check.pyz --goarch all
 
       - name: Hand money-check.pyz to the publishing jobs
         uses: actions/upload-artifact@v4
@@ -257,15 +233,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # cone mode: the files at the root (interfaces.json) come with the directory
           sparse-checkout: .github/scripts
-
-      # interfaces.json is the built commit's, which can differ from the workflow's commit.
-      - name: Check out the built commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.resolve.outputs.sha }}
-          path: src
-          persist-credentials: false
 
       - name: Collect the staged architectures
         uses: actions/download-artifact@v4
@@ -292,7 +261,7 @@ jobs:
           python3 -I .github/scripts/package.py manifest --pkg pkg "${ARCH_ARGS[@]}" \
             --repo "${COMPONENT}" --sha "${SOURCE_SHA}" --short-sha "${SHORT_SHA}" --ref "${REF}" --tag "${TAG}" \
             --channel "${CHANNEL}" --version "${VERSION}" --built-at "${BUILT_AT}" --run-id "${GITHUB_RUN_ID}" \
-            --interfaces src/interfaces.json
+            --interfaces interfaces.json
           jq -e '.contract == 2 and .provides["market-sim-catalog"] == 1' pkg/files/manifest.json
           python3 -I .github/scripts/package.py sums pkg/files --out SHA256SUMS
 
