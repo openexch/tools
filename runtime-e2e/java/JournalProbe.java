@@ -166,10 +166,7 @@ public final class JournalProbe {
     }
 
     private static io.aeron.security.CredentialsSupplier supplier(final byte[] credentials) {
-        return new io.aeron.security.CredentialsSupplier() {
-            public byte[] encodedCredentials() { return credentials.clone(); }
-            public byte[] onChallenge(final byte[] challenge) { return new byte[0]; }
-        };
+        return com.openexchange.cluster.auth.ClusterCredentials.decode(credentials).archiveSupplier();
     }
 
     private static int openLegs(final MediaDriver driver, final java.util.Map<String, String> args) {
