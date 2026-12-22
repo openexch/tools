@@ -118,6 +118,13 @@ func (m Money) RoundToTick(tick Money) Money {
 	return -(((-m + half) / tick) * tick)
 }
 
+// QuantityFromFloat is q as an order quantity: rounded down to whole lots, at
+// least one lot (the smallest order) and at most max (a whole number of lots).
+func QuantityFromFloat(q float64, lot, max Money) Money {
+	m := MoneyFromFloat(q)
+	return (m - m%lot).Clamp(lot, max)
+}
+
 // Clamp bounds m to [lo, hi].
 func (m Money) Clamp(lo, hi Money) Money {
 	if m < lo {

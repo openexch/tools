@@ -17,6 +17,7 @@ type GBMSource struct {
 	markets []GBMMarket
 	step    time.Duration
 	ticks   chan RefTick
+	recent  []int // per walk: steps the last jump is still remembered
 
 	mu      sync.Mutex
 	started bool
@@ -24,9 +25,10 @@ type GBMSource struct {
 	wg      sync.WaitGroup
 }
 
+// GBMMarket is one walk. Every market whose MarketBand names it follows it.
 type GBMMarket struct {
-	Symbol    string
-	VolPerSec float64 // stddev of log-return per second
+	Symbol    string  // the walk's name
+	VolPerSec float64 // stddev of log-return per second, jumps included
 }
 
 func NewGBMSource(markets []GBMMarket, step time.Duration) *GBMSource {
@@ -36,6 +38,7 @@ func NewGBMSource(markets []GBMMarket, step time.Duration) *GBMSource {
 	return &GBMSource{
 		markets: markets,
 		step:    step,
+		recent:  make([]int, len(markets)),
 		ticks:   make(chan RefTick, 256),
 	}
 }
@@ -73,34 +76,45 @@ func (g *GBMSource) run(stop chan struct{}) {
 	defer g.wg.Done()
 	ticker := time.NewTicker(g.step)
 	defer ticker.Stop()
-	dt := g.step.Seconds()
-	sqrtDt := math.Sqrt(dt)
-	// Per-market burst state: recent jump count feeding self-excitation.
-	recentJumps := make([]int, len(g.markets))
 	for {
 		select {
 		case <-stop:
 			return
 		case now := <-ticker.C:
 			for i, m := range g.markets {
-				r := m.VolPerSec * sqrtDt * rand.NormFloat64()
-				// Rare jumps, self-exciting: a jump raises the chance of
-				// follow-on jumps for a while (clustered volatility).
-				jumpP := dist.BurstProbability(0.0015, float64(recentJumps[i]), 0.01)
-				if rand.Float64() < jumpP {
-					r += (rand.Float64()*6 + 2) * m.VolPerSec * sqrtDt * sign(rand.Float64()-0.5)
-					recentJumps[i] += 10
-				}
-				if recentJumps[i] > 0 {
-					recentJumps[i]--
-				}
 				select {
-				case g.ticks <- RefTick{Symbol: m.Symbol, LogReturn: r, At: now}:
+				case g.ticks <- RefTick{Symbol: m.Symbol, LogReturn: g.next(i), At: now}:
 				default:
 				}
 			}
 		}
 	}
+}
+
+const (
+	jumpP      = 0.0015 // chance of a jump per step
+	jumpExcite = 0.01   // added per step of memory left
+	jumpMemory = 10     // steps a jump is remembered
+	// Jumps are 2 to 8 step deviations and come in about 0.25% of the steps,
+	// which adds 7% to the variance. The steps are scaled down by it, so VolPerSec
+	// is the volatility of the walk as a whole.
+	jumpScale = 0.967
+)
+
+// next is walk i's log-return over one step.
+func (g *GBMSource) next(i int) float64 {
+	sigma := jumpScale * g.markets[i].VolPerSec * math.Sqrt(g.step.Seconds())
+	r := sigma * rand.NormFloat64()
+	// Rare jumps, self-exciting: a jump raises the chance of follow-on jumps
+	// for a while (clustered volatility).
+	if rand.Float64() < dist.BurstProbability(jumpP, float64(g.recent[i]), jumpExcite) {
+		r += (rand.Float64()*6 + 2) * sigma * sign(rand.Float64()-0.5)
+		g.recent[i] = jumpMemory // not added up: the jumps would feed themselves without end
+	}
+	if g.recent[i] > 0 {
+		g.recent[i]--
+	}
+	return r
 }
 
 func sign(f float64) float64 {

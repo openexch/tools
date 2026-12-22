@@ -9,8 +9,9 @@ import (
 )
 
 // catalogBinding is the version of the installed-catalog binding (-markets=catalog:marketId:SYMBOL:baseId:quoteId,...):
-// market-sim-catalog in the package manifest.
-const catalogBinding = 1
+// market-sim-catalog in the package manifest. It is raised with every change of the market table, because a build only
+// runs on a catalog that equals its own table.
+const catalogBinding = 2
 
 // settingKeys holds every environment key envOr was asked for: the flags are defined before -describe is read, so by
 // then it is every key this program accepts.

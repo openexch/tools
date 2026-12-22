@@ -39,12 +39,12 @@ func (n *Noise) Due(now time.Time) bool { return now.After(n.nextAt) }
 func (n *Noise) Step(ctx context.Context) {
 	defer func() {
 		// Slow cadence: one action every ~2-6s per noise bot.
-		n.nextAt = time.Now().Add(2*time.Second + time.Duration(rand.Int63n(int64(4*time.Second))))
+		n.nextAt = n.Env.now().Add(2*time.Second + time.Duration(rand.Int63n(int64(4*time.Second))))
 	}()
-	if n.Env.Health != nil && n.Env.Health.Paused() {
+	if n.Env.paused(n.Params.Symbol) {
 		return
 	}
-	if !n.Env.Governor.Allow(n.Bot) {
+	if !n.Env.Governor.Allow(n.Bot, n.Params.ID, Flow) {
 		n.Env.Stats.Throttled.Add(1)
 		return
 	}
@@ -69,12 +69,13 @@ func (n *Noise) place(ctx context.Context) {
 		side = "SELL"
 		offset = -offset
 	}
-	price := n.Params.offsetTicks(n.Params.legalPrice(state.Anchor), offset)
+	center, step := n.Params.quoteCenter(state.Anchor)
+	price := n.Params.offsetSteps(center, offset, step)
 	qty := dist.ClampQuantity(dist.ParetoQuantity(n.Params.MinQty*2, 1.5), n.Params.MinQty, n.Params.MaxQty/2)
 	n.seq++
 	resp, err := n.Env.Client.CreateOrder(ctx, oms.CreateOrderRequest{
 		UserID: n.Bot, MarketID: n.Params.ID, Side: side, OrderType: "LIMIT",
-		TimeInForce: "GTC", Price: &price, Quantity: oms.MoneyFromFloat(qty),
+		TimeInForce: "GTC", Price: &price, Quantity: n.Params.quantity(qty),
 	})
 	if err != nil {
 		n.Env.Stats.Errors.Add(1)
@@ -86,10 +87,10 @@ func (n *Noise) place(ctx context.Context) {
 		return
 	}
 	n.Env.Stats.Placed.Add(1)
-	n.orders = append(n.orders, noiseOrder{id: resp.OrderID, placedAt: time.Now()})
+	n.orders = append(n.orders, noiseOrder{id: resp.OrderID, placedAt: n.Env.now()})
 	// Occasional flicker: cancel-shortly-after-place.
 	if rand.Float64() < 0.15 {
-		n.nextAt = time.Now().Add(500 * time.Millisecond)
+		n.nextAt = n.Env.now().Add(500 * time.Millisecond)
 	}
 }
 

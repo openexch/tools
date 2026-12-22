@@ -1,21 +1,29 @@
 package refprice
 
 import (
+	"context"
 	"log"
 	"math"
+	"sort"
 	"sync"
 	"time"
 )
 
-// Router owns the per-market anchor price. It consumes returns from the
-// active source, integrates them onto the anchor, and enforces two guards:
-// the anchor stays a margin inside the engine's hard price band, and the
-// rolling 60s move stays under the circuit-breaker threshold (5%/60s
-// server-side; we cap well below it).
+// Router owns the per-market anchor price. While the live source is active the
+// anchor follows the live mid; on the fallback source it continues from the
+// last price by that source's returns plus the artificial regimes. Two guards
+// hold: the anchor stays a margin inside the engine's hard price band, and
+// once orders may be out the rolling 60s move stays under the circuit-breaker
+// threshold (5%/60s server-side; we cap well below it).
+//
+// A live price outside the band margin is not followed and not clamped: the
+// market is marked OutOfBand and its agents send no new orders until the live
+// price is back inside.
 //
 // Failover (mode "auto"): live source unhealthy for FailAfter -> fallback;
 // back only after the live source has been healthy for RecoverAfter
-// (hysteresis). Manual modes pin a source. Switching never moves the anchor.
+// (hysteresis). Manual modes pin a source. Switching itself never moves the
+// anchor.
 type Router struct {
 	live     Source // may be nil (no Binance configured)
 	fallback Source
@@ -25,16 +33,22 @@ type Router struct {
 	RecoverAfter time.Duration
 	MaxMove60s   float64 // max abs log-move per rolling 60s (default 0.03)
 	MaxTickMove  float64 // max abs log-return applied per tick (default 0.005)
+	// Grace is how long after Start the first live prices are waited for; no
+	// failover happens before it is over (default 15s).
+	Grace time.Duration
 
 	mu       sync.RWMutex
 	mode     string // "auto" | live.Name() | fallback.Name()
 	active   string
 	statuses map[string]*MarketState
+	walks    map[string]*walk // the fallback walks by name
+	now      func() time.Time
 	stop     chan struct{}
 	wg       sync.WaitGroup
 
 	healthySince time.Time // live source healthy since (zero = unhealthy)
 	graceUntil   time.Time // startup grace: no failover-out before this
+	released     bool      // AwaitLive returned: orders may be out from here on
 }
 
 // MarketState is the router's per-market view agents read every step.
@@ -47,9 +61,43 @@ type MarketState struct {
 	TakerBias float64 // EWMA of taker direction, -1 (sells) .. +1 (buys)
 	// Drift is the current regime trend (log-return/sec; 0 in calm periods).
 	// Takers bias their direction with it so volume confirms the move.
-	Drift   float64
-	history []anchorAt
+	Drift float64
+	// OutOfBand: the live price is outside the band margin, so the market
+	// must not send new orders.
+	OutOfBand bool
+
+	live     float64 // latest live mid; 0 = none
+	restored bool    // Anchor came from SetAnchor
+	quoted   bool    // orders may be out: from here on every move is capped
+	history  []anchorAt
+}
+
+// walk is one fallback price path: its regime and the markets that follow it.
+type walk struct {
+	name    string
 	regime  *regime
+	members []*MarketState
+}
+
+// align puts the members without a live price on one price before the first
+// order: that of a member with a live price, else of one with a restored
+// price. Markets of one walk then stay together.
+func (w *walk) align() {
+	from := w.members[0]
+	for _, s := range w.members {
+		if s.live > 0 && !s.OutOfBand {
+			from = s
+			break
+		}
+		if s.restored && !from.restored {
+			from = s
+		}
+	}
+	for _, s := range w.members {
+		if s.live == 0 {
+			s.Anchor = clampF(from.Anchor, s.bandLo, s.bandHi)
+		}
+	}
 }
 
 type anchorAt struct {
@@ -59,10 +107,11 @@ type anchorAt struct {
 
 type MarketBand struct {
 	Symbol      string
+	Walk        string // the fallback walk this market follows; markets may share one; "" = its own
 	AnchorStart float64
 	BandLo      float64
 	BandHi      float64
-	MarginPct   float64 // % of band width kept as buffer at each edge
+	MarginPct   float64 // kept as buffer inside each edge, in % of that edge
 }
 
 func NewRouter(live, fallback Source, bands []MarketBand) *Router {
@@ -72,20 +121,31 @@ func NewRouter(live, fallback Source, bands []MarketBand) *Router {
 		RecoverAfter: 60 * time.Second,
 		MaxMove60s:   0.03,
 		MaxTickMove:  0.005,
+		Grace:        15 * time.Second,
 		mode:         "auto",
 		statuses:     map[string]*MarketState{},
+		walks:        map[string]*walk{},
+		now:          time.Now,
 		stop:         make(chan struct{}),
 	}
 	for _, b := range bands {
-		width := b.BandHi - b.BandLo
-		margin := width * b.MarginPct / 100
-		r.statuses[b.Symbol] = &MarketState{
+		s := &MarketState{
 			Symbol: b.Symbol,
 			Anchor: b.AnchorStart,
-			bandLo: b.BandLo + margin,
-			bandHi: b.BandHi - margin,
-			regime: newRegime(b.AnchorStart),
+			bandLo: b.BandLo * (1 + b.MarginPct/100),
+			bandHi: b.BandHi * (1 - b.MarginPct/100),
 		}
+		r.statuses[b.Symbol] = s
+		name := b.Walk
+		if name == "" {
+			name = b.Symbol
+		}
+		w := r.walks[name]
+		if w == nil {
+			w = &walk{name: name, regime: newRegime(b.AnchorStart)}
+			r.walks[name] = w
+		}
+		w.members = append(w.members, s)
 	}
 	r.active = r.fallback.Name()
 	if live != nil {
@@ -97,7 +157,7 @@ func NewRouter(live, fallback Source, bands []MarketBand) *Router {
 func (r *Router) Start() {
 	// Give the live source time to connect before failover can kick in
 	// (Healthy() is false until the first message arrives).
-	r.graceUntil = time.Now().Add(15 * time.Second)
+	r.graceUntil = time.Now().Add(r.Grace)
 	if r.live != nil {
 		r.live.Start()
 	}
@@ -115,6 +175,53 @@ func (r *Router) Stop() {
 	r.fallback.Stop()
 }
 
+// AwaitLive blocks until every market has a live price, or the startup grace
+// is over, or no live source is active. Call it after Start and before the
+// first order: until it returns, live prices are taken without the move caps.
+func (r *Router) AwaitLive(ctx context.Context) error {
+	poll := time.NewTicker(20 * time.Millisecond)
+	defer poll.Stop()
+	for !r.release(time.Now().After(r.graceUntil)) {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-poll.C:
+		}
+	}
+	return nil
+}
+
+// release ends the uncapped phase when nothing is left to wait for, or when
+// force is set.
+func (r *Router) release(force bool) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var missing []string
+	if r.live != nil && r.active == r.live.Name() {
+		for sym, s := range r.statuses {
+			if s.live == 0 {
+				missing = append(missing, sym)
+			}
+		}
+	}
+	if len(missing) > 0 {
+		if !force {
+			return false
+		}
+		sort.Strings(missing)
+		log.Printf("[refprice] no live price within %s for %v: starting from the last known price", r.Grace, missing)
+	}
+	r.released = true
+	for _, w := range r.walks {
+		w.align()
+		w.regime = newRegime(w.members[0].Anchor)
+	}
+	for _, s := range r.statuses {
+		s.quoted = !s.OutOfBand
+	}
+	return true
+}
+
 // Snapshot returns a copy of the market state for agent decision-making.
 func (r *Router) Snapshot(symbol string) (MarketState, bool) {
 	r.mu.RLock()
@@ -124,7 +231,7 @@ func (r *Router) Snapshot(symbol string) (MarketState, bool) {
 		return MarketState{}, false
 	}
 	return MarketState{Symbol: s.Symbol, Anchor: s.Anchor, TradeRate: s.TradeRate,
-		TakerBias: s.TakerBias, Drift: s.Drift}, true
+		TakerBias: s.TakerBias, Drift: s.Drift, OutOfBand: s.OutOfBand}, true
 }
 
 // Anchors returns the current anchor per market (persistence snapshot).
@@ -138,14 +245,20 @@ func (r *Router) Anchors() map[string]float64 {
 	return out
 }
 
-// SetAnchor overrides a market's anchor (persistence restore), clamped to
-// the margin-buffered band. Call before Start.
+// SetAnchor overrides a market's anchor (persistence restore). A price outside
+// the band margin is ignored. Call before Start.
 func (r *Router) SetAnchor(symbol string, anchor float64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if s, ok := r.statuses[symbol]; ok && anchor > 0 {
-		s.Anchor = clampF(anchor, s.bandLo, s.bandHi)
+	s, ok := r.statuses[symbol]
+	if !ok {
+		return
 	}
+	if !(anchor >= s.bandLo && anchor <= s.bandHi) {
+		log.Printf("[refprice] %s: restored price %g is outside %g..%g, ignored", symbol, anchor, s.bandLo, s.bandHi)
+		return
+	}
+	s.Anchor, s.restored = anchor, true
 }
 
 // ActiveSource reports which source currently drives anchors.
@@ -155,8 +268,8 @@ func (r *Router) ActiveSource() string {
 	return r.active
 }
 
-// SetMode switches routing: "auto", or a source name to pin. Anchors are
-// unaffected (returns-only design).
+// SetMode switches routing: "auto", or a source name to pin. The anchors
+// continue from where they are.
 func (r *Router) SetMode(mode string) bool {
 	valid := mode == "auto" || mode == r.fallback.Name() || (r.live != nil && mode == r.live.Name())
 	if !valid {
@@ -166,18 +279,40 @@ func (r *Router) SetMode(mode string) bool {
 	defer r.mu.Unlock()
 	r.mode = mode
 	if mode != "auto" {
-		r.active = mode
+		r.activate(mode)
 	}
 	log.Printf("[refprice] mode=%s active=%s", r.mode, r.active)
 	return true
+}
+
+// activate makes name the active source (mu held).
+func (r *Router) activate(name string) {
+	if name == r.active {
+		return
+	}
+	r.active = name
+	for _, s := range r.statuses {
+		s.Drift = 0
+		if name != r.fallback.Name() {
+			continue
+		}
+		// What the live source said last is old by the time it is back.
+		s.live = 0
+		s.OutOfBand = false
+		s.quoted = r.released
+	}
+	// The fallback walks on from the last price.
+	if name == r.fallback.Name() {
+		for _, w := range r.walks {
+			w.regime = newRegime(w.members[0].Anchor)
+		}
+	}
 }
 
 func (r *Router) run() {
 	defer r.wg.Done()
 	health := time.NewTicker(time.Second)
 	defer health.Stop()
-	// Regime drift applies on its own clock, ON TOP of the active source's
-	// returns, so trends are visible whether binance or gbm drives the price.
 	const regimeStep = 250 * time.Millisecond
 	regimes := time.NewTicker(regimeStep)
 	defer regimes.Stop()
@@ -194,15 +329,7 @@ func (r *Router) run() {
 		case t := <-r.fallback.Ticks():
 			r.consume(r.fallback.Name(), t)
 		case <-regimes.C:
-			r.mu.Lock()
-			for _, s := range r.statuses {
-				drift := s.regime.step(s.Symbol, s.Anchor)
-				s.Drift = drift
-				if drift != 0 {
-					r.apply(s, drift*regimeStep.Seconds())
-				}
-			}
-			r.mu.Unlock()
+			r.advance(regimeStep)
 		case <-health.C:
 			r.checkFailover()
 		}
@@ -212,6 +339,14 @@ func (r *Router) run() {
 func (r *Router) consume(from string, t RefTick) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if from == r.fallback.Name() {
+		if w := r.walks[t.Symbol]; w != nil && from == r.active && t.LogReturn != 0 {
+			for _, s := range w.members {
+				r.move(s, s.Anchor*math.Exp(t.LogReturn))
+			}
+		}
+		return
+	}
 	s, ok := r.statuses[t.Symbol]
 	if !ok {
 		return
@@ -226,16 +361,69 @@ func (r *Router) consume(from string, t RefTick) {
 		s.TradeRate = 0.98*s.TradeRate + 0.02 // decayed count; ~trades/sec at steady flow
 		return
 	}
-	if from != r.active || t.LogReturn == 0 {
-		return
+	if t.Mid > 0 && !math.IsInf(t.Mid, 1) {
+		s.live = t.Mid
+		if from == r.active {
+			r.follow(s)
+		}
 	}
-	r.apply(s, t.LogReturn)
 }
 
-func (r *Router) apply(s *MarketState, ret float64) {
-	ret = clampF(ret, -r.MaxTickMove, r.MaxTickMove)
-	now := time.Now()
+// advance moves the clock of the price by dt. On the fallback source the
+// regimes run, ON TOP of that source's returns; on the live source a gap the
+// move caps left between the anchor and the live price closes.
+func (r *Router) advance(dt time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.active != r.fallback.Name() {
+		for _, s := range r.statuses {
+			r.follow(s)
+		}
+		return
+	}
+	for _, w := range r.walks {
+		ret := w.regime.step(w.name, w.members[0].Anchor, dt)
+		for _, s := range w.members {
+			s.Drift = w.regime.drift
+			if ret != 0 {
+				r.move(s, s.Anchor*math.Exp(ret))
+			}
+		}
+	}
+}
+
+// follow brings the anchor to the live price: at once while no order of this
+// market can be out, under the move caps afterwards.
+func (r *Router) follow(s *MarketState) {
+	if s.live == 0 {
+		return
+	}
+	if outside := s.live < s.bandLo || s.live > s.bandHi; outside != s.OutOfBand {
+		s.OutOfBand = outside
+		if outside {
+			log.Printf("[refprice] %s: live price %g is outside %g..%g, new orders paused", s.Symbol, s.live, s.bandLo, s.bandHi)
+		} else {
+			log.Printf("[refprice] %s: live price %g is back inside the band margin, orders resume", s.Symbol, s.live)
+		}
+	}
+	switch {
+	case s.OutOfBand:
+	case !s.quoted:
+		s.Anchor = s.live
+		s.history = nil
+		s.quoted = r.released
+	case s.Anchor != s.live:
+		r.move(s, s.live)
+	}
+}
+
+// move brings the anchor towards target, as far as the move caps and the band
+// margin allow.
+func (r *Router) move(s *MarketState, target float64) {
+	now := r.now()
 	logAnchor := math.Log(s.Anchor)
+	want := math.Log(target)
+	next := clampF(want, logAnchor-r.MaxTickMove, logAnchor+r.MaxTickMove)
 
 	// Rolling 60s guard: never move more than MaxMove60s from the oldest
 	// anchor in the window (stays clear of the 5%/60s circuit breaker).
@@ -244,15 +432,13 @@ func (r *Router) apply(s *MarketState, ret float64) {
 		s.history = s.history[1:]
 	}
 	oldest := s.history[0].log
-	next := clampF(logAnchor+ret, oldest-r.MaxMove60s, oldest+r.MaxMove60s)
+	next = clampF(next, oldest-r.MaxMove60s, oldest+r.MaxMove60s)
 
-	anchor := math.Exp(next)
-	if anchor < s.bandLo {
-		anchor = s.bandLo
-	} else if anchor > s.bandHi {
-		anchor = s.bandHi
+	anchor := target // exactly, unless a cap binds
+	if next != want {
+		anchor = math.Exp(next)
 	}
-	s.Anchor = anchor
+	s.Anchor = clampF(anchor, s.bandLo, s.bandHi)
 	// Fallback also decays trade rate so bias fades without live flow.
 	s.TradeRate *= 0.999
 }
@@ -281,12 +467,12 @@ func (r *Router) checkFailover() {
 		// Healthy() to false) provides the fail debounce; the startup
 		// grace covers the connect window before the first message.
 		if !liveHealthy && time.Now().After(r.graceUntil) {
-			r.active = fbName
+			r.activate(fbName)
 			log.Printf("[refprice] live source unhealthy -> failover to %s", fbName)
 		}
 	case fbName:
 		if liveHealthy && time.Since(r.healthySince) >= r.RecoverAfter {
-			r.active = liveName
+			r.activate(liveName)
 			log.Printf("[refprice] live source stable %s -> back to %s", r.RecoverAfter, liveName)
 		}
 	}

@@ -1,16 +1,17 @@
 // Package refprice produces the per-market reference price that anchors all
-// agent behavior. Sources emit log-RETURNS, not price levels: the router
-// applies them to an anchor seeded inside the engine's price band, which
-// keeps live BTC (possibly outside the band) usable, makes source failover
-// jump-free, and allows runtime switching.
+// agent behavior. The live source emits price LEVELS and the reference price
+// is the live mid; the fallback source emits log-returns, which the router
+// applies to the last price. Failover is therefore jump-free, and the way
+// back to the live level runs under the router's move caps.
 package refprice
 
 import "time"
 
 // RefTick is one reference-price observation for a market.
 type RefTick struct {
-	Symbol    string // sim market symbol, e.g. "BTC-USD"
-	LogReturn float64
+	Symbol    string  // sim market symbol, e.g. "BTC-USD"
+	Mid       float64 // price level (live source); 0 = none
+	LogReturn float64 // return on the current price (fallback source; Symbol then names the walk)
 	// TakerSide/Qty hint from live trades ("BUY"/"SELL"/""), drives burst
 	// intensity and taker direction bias.
 	TakerSide string

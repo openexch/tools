@@ -59,10 +59,12 @@ const (
 	// below fair) is a stale crossed level to arbitrage away. Comfortably
 	// outside the maker touch region so normal near-touch quotes are untouched.
 	stabStaleTolPct = 0.004
-	// stabTouchOffsetTicks keeps a from-empty ladder a few ticks BEHIND the
+	// stabTouchOffsetSteps keeps a from-empty ladder a few quote steps BEHIND the
 	// touch (like the depth keeper's minOff) so its rungs are not first in the
 	// taker firing line and instantly eaten.
-	stabTouchOffsetTicks = 4
+	stabTouchOffsetSteps = 4
+	// stabRungSteps spaces the rungs two quote steps (~0.03% of price) apart.
+	stabRungSteps = 2
 	// per-step op budgets so a burst never blows through the rate governor
 	// (excess is retried on the next step; the governor also gates each op).
 	stabClearBudget    = 6
@@ -96,16 +98,16 @@ func (s *Stabilizer) OnOrderEvent(o oms.OrderResponse) {
 func (s *Stabilizer) Step(ctx context.Context) {
 	state, ok := s.Env.Router.Snapshot(s.Params.Symbol)
 	if !ok {
-		s.nextAt = time.Now().Add(time.Second)
+		s.nextAt = s.Env.now().Add(time.Second)
 		return
 	}
-	fair := s.Params.legalPrice(state.Anchor)
+	fair, step := s.Params.quoteCenter(state.Anchor)
 	book := s.Env.Feed.View(s.Params.ID)
-	now := time.Now()
+	now := s.Env.now()
 
 	// A halted market is an admin decision: never add flow into it; just let
 	// our resting orders age out and re-check later.
-	if s.Env.Health != nil && s.Env.Health.Paused() {
+	if s.Env.paused(s.Params.Symbol) {
 		s.retire(ctx, now, true)
 		s.nextAt = now.Add(2 * time.Second)
 		return
@@ -120,10 +122,10 @@ func (s *Stabilizer) Step(ctx context.Context) {
 	bidThin := len(book.Bids) < stabMinSideLevels
 	placed := 0
 	if askThin {
-		placed += s.backfill(ctx, "SELL", fair, book)
+		placed += s.backfill(ctx, "SELL", fair, step, book)
 	}
 	if bidThin {
-		placed += s.backfill(ctx, "BUY", fair, book)
+		placed += s.backfill(ctx, "BUY", fair, step, book)
 	}
 
 	// 3. Retire our rungs on TTL only: they age out on their own, so when the
@@ -185,7 +187,7 @@ func (s *Stabilizer) clearStale(ctx context.Context, book feed.BookView, fair om
 
 // hit sends one marketable IOC order priced to cross the given stale level.
 func (s *Stabilizer) hit(ctx context.Context, side string, price oms.Money, levelQty float64) bool {
-	if !s.Env.Governor.Allow(s.Bot) {
+	if !s.Env.Governor.Allow(s.Bot, s.Params.ID, quoteUse(side)) {
 		s.Env.Stats.Throttled.Add(1)
 		return false
 	}
@@ -194,7 +196,7 @@ func (s *Stabilizer) hit(ctx context.Context, side string, price oms.Money, leve
 	s.seq++
 	resp, err := s.Env.Client.CreateOrder(ctx, oms.CreateOrderRequest{
 		UserID: s.Bot, MarketID: s.Params.ID, Side: side, OrderType: "LIMIT",
-		TimeInForce: "IOC", Price: &p, Quantity: oms.MoneyFromFloat(qty),
+		TimeInForce: "IOC", Price: &p, Quantity: s.Params.quantity(qty),
 	})
 	if err != nil {
 		s.Env.Stats.Errors.Add(1)
@@ -211,8 +213,8 @@ func (s *Stabilizer) hit(ctx context.Context, side string, price oms.Money, leve
 // backfill tops a thin side up to the target level count by adding DISTINCT
 // rungs just BEYOND the current book edge (so it never over-stacks existing
 // levels), stepping away from the touch. From an empty side it starts a few
-// ticks behind the touch so its near rungs are not instantly eaten.
-func (s *Stabilizer) backfill(ctx context.Context, side string, fair oms.Money, book feed.BookView) int {
+// steps behind the touch so its near rungs are not instantly eaten.
+func (s *Stabilizer) backfill(ctx context.Context, side string, fair, step oms.Money, book feed.BookView) int {
 	var have int
 	if side == "SELL" {
 		have = len(book.Asks)
@@ -224,36 +226,30 @@ func (s *Stabilizer) backfill(ctx context.Context, side string, fair oms.Money, 
 		return 0
 	}
 
-	// spacing in ticks (~0.03% of price), at least 1: same convention as Depth.
-	spacingTicks := int(fair.Float() * 0.0003 / s.Params.Tick.Float())
-	if spacingTicks < 1 {
-		spacingTicks = 1
-	}
-
 	// edge = the worst existing level on this side (so new rungs extend the
-	// book rather than duplicate it); from empty, a few ticks behind the touch.
+	// book rather than duplicate it); from empty, a few steps behind the touch.
 	edge := fair
 	if side == "SELL" {
 		if have > 0 {
 			edge = oms.MoneyFromFloat(book.Asks[have-1].Price)
 		} else {
 			if book.BestBid > 0 {
-				if floor := oms.MoneyFromFloat(book.BestBid) + s.Params.Tick; floor > edge {
+				if floor := oms.MoneyFromFloat(book.BestBid) + step; floor > edge {
 					edge = floor
 				}
 			}
-			edge = s.Params.offsetTicks(edge, stabTouchOffsetTicks)
+			edge = s.Params.offsetSteps(edge, stabTouchOffsetSteps, step)
 		}
 	} else {
 		if have > 0 {
 			edge = oms.MoneyFromFloat(book.Bids[have-1].Price)
 		} else {
 			if book.BestAsk > 0 {
-				if ceil := oms.MoneyFromFloat(book.BestAsk) - s.Params.Tick; ceil < edge {
+				if ceil := oms.MoneyFromFloat(book.BestAsk) - step; ceil < edge {
 					edge = ceil
 				}
 			}
-			edge = s.Params.offsetTicks(edge, -stabTouchOffsetTicks)
+			edge = s.Params.offsetSteps(edge, -stabTouchOffsetSteps, step)
 		}
 	}
 
@@ -263,12 +259,12 @@ func (s *Stabilizer) backfill(ctx context.Context, side string, fair oms.Money, 
 	}
 	placed := 0
 	for i := 1; i <= need && budget > 0; i++ {
-		ticks := i * spacingTicks
+		offset := i * stabRungSteps
 		if side == "BUY" {
-			ticks = -ticks
+			offset = -offset
 		}
-		price := s.Params.offsetTicks(edge, ticks)
-		if !s.Env.Governor.Allow(s.Bot) {
+		price := s.Params.offsetSteps(edge, offset, step)
+		if !s.Env.Governor.Allow(s.Bot, s.Params.ID, quoteUse(side)) {
 			s.Env.Stats.Throttled.Add(1)
 			break
 		}
@@ -277,7 +273,7 @@ func (s *Stabilizer) backfill(ctx context.Context, side string, fair oms.Money, 
 		s.seq++
 		resp, err := s.Env.Client.CreateOrder(ctx, oms.CreateOrderRequest{
 			UserID: s.Bot, MarketID: s.Params.ID, Side: side, OrderType: "LIMIT",
-			TimeInForce: "GTC", Price: &price, Quantity: oms.MoneyFromFloat(qty),
+			TimeInForce: "GTC", Price: &price, Quantity: s.Params.quantity(qty),
 		})
 		if err != nil {
 			s.Env.Stats.Errors.Add(1)
@@ -291,7 +287,7 @@ func (s *Stabilizer) backfill(ctx context.Context, side string, fair oms.Money, 
 		budget--
 		placed++
 		ttl := 45*time.Second + time.Duration(rand.Int63n(30))*time.Second
-		s.orders[resp.OrderID] = &stabOrder{side: side, price: price, placedAt: time.Now(), ttl: ttl}
+		s.orders[resp.OrderID] = &stabOrder{side: side, price: price, placedAt: s.Env.now(), ttl: ttl}
 	}
 	return placed
 }

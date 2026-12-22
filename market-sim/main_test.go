@@ -58,7 +58,7 @@ func TestConfigUsersIncludeCanary(t *testing.T) {
 }
 
 func TestCheckMarkets(t *testing.T) {
-	body := `{"configVersion":1,"markets":[{"marketId":"1","symbol":"BTC-USD","tickSize":"1.00000000","minPrice":"0.00000000","maxPrice":"0.00000000"},{"marketId":"2","symbol":"ETH-USD","tickSize":"0.10000000"}],"assets":[]}`
+	body := `{"configVersion":1,"markets":[{"marketId":"1","symbol":"BTC-USD","tickSize":"0.01000000","minPrice":"0.00000000","maxPrice":"0.00000000"},{"marketId":"2","symbol":"ETH-USD","tickSize":"0.10000000"}],"assets":[]}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v2/markets" {
 			w.WriteHeader(404)
