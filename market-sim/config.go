@@ -62,35 +62,35 @@ func DefaultMarkets() []MarketSpec {
 		ID: 1, Symbol: "BTC-USD", BaseAssetID: 1, BinanceSym: "btcusdt",
 		BandLo: oms.MustMoney("1000"), BandHi: oms.MustMoney("1000000"), Tick: oms.MustMoney("0.01"),
 		Lot: oms.MustMoney("0.00001"), MaxQuantity: oms.MustMoney("9000"),
-		AnchorStart: oms.MustMoney("100000"), VolPerSec: 0.0004,
+		AnchorStart: oms.MustMoney("45000"), VolPerSec: 0.0004,
 		MinQty: 0.001, MaxQty: 0.2, BaseFloat: oms.MustMoney("5"),
 	}
 	eth := MarketSpec{
 		ID: 2, Symbol: "ETH-USD", BaseAssetID: 2, BinanceSym: "ethusdt",
 		BandLo: oms.MustMoney("50"), BandHi: oms.MustMoney("50000"), Tick: oms.MustMoney("0.01"),
 		Lot: oms.MustMoney("0.0001"), MaxQuantity: oms.MustMoney("9000"),
-		AnchorStart: oms.MustMoney("3500"), VolPerSec: 0.0005,
+		AnchorStart: oms.MustMoney("1470"), VolPerSec: 0.0005,
 		MinQty: 0.01, MaxQty: 5, BaseFloat: oms.MustMoney("100"),
 	}
 	sol := MarketSpec{
 		ID: 3, Symbol: "SOL-USD", BaseAssetID: 3, BinanceSym: "solusdt",
 		BandLo: oms.MustMoney("1"), BandHi: oms.MustMoney("5000"), Tick: oms.MustMoney("0.01"),
 		Lot: oms.MustMoney("0.001"), MaxQuantity: oms.MustMoney("90000"),
-		AnchorStart: oms.MustMoney("150"), VolPerSec: 0.0006,
+		AnchorStart: oms.MustMoney("57"), VolPerSec: 0.0006,
 		MinQty: 0.1, MaxQty: 100, BaseFloat: oms.MustMoney("2000"),
 	}
 	xrp := MarketSpec{
 		ID: 4, Symbol: "XRP-USD", BaseAssetID: 4, BinanceSym: "xrpusdt",
 		BandLo: oms.MustMoney("0.01"), BandHi: oms.MustMoney("100"), Tick: oms.MustMoney("0.0001"),
 		Lot: oms.MustMoney("0.1"), MaxQuantity: oms.MustMoney("9000000"),
-		AnchorStart: oms.MustMoney("2"), VolPerSec: 0.0006,
+		AnchorStart: oms.MustMoney("0.74"), VolPerSec: 0.0006,
 		MinQty: 10, MaxQty: 5000, BaseFloat: oms.MustMoney("100000"),
 	}
 	doge := MarketSpec{
 		ID: 5, Symbol: "DOGE-USD", BaseAssetID: 5, BinanceSym: "dogeusdt",
 		BandLo: oms.MustMoney("0.001"), BandHi: oms.MustMoney("10"), Tick: oms.MustMoney("0.00001"),
 		Lot: oms.MustMoney("1"), MaxQuantity: oms.MustMoney("9000000"),
-		AnchorStart: oms.MustMoney("0.2"), VolPerSec: 0.0007,
+		AnchorStart: oms.MustMoney("0.047"), VolPerSec: 0.0007,
 		MinQty: 100, MaxQty: 50000, BaseFloat: oms.MustMoney("1000000"),
 	}
 	// The USDT pairs trade like their USD twins; only the quote differs.
