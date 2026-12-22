@@ -949,8 +949,9 @@ except Exception as e:print(json.dumps({'status':0,'error':str(e)}))
 
     def replica_env(self):
         """The replica's environment (core README "Replica"): the cluster it follows, its slot and address, FOLLOWER
-        backup source, its metrics port, the three members' archives as pull sources, its REPLICA key, the fixture term,
-        and the kind's own replica settings. External mode attaches to its wrapper's aeronmd."""
+        backup source, its metrics port, the three members' archives as pull sources, its REPLICA key, the members' key
+        table (its own archive admits a reader only with a proof of a REPLICA key of it), the fixture term, and the
+        kind's own replica settings. External mode attaches to its wrapper's aeronmd."""
         nodes, ports = self.m['nodes'], self.m['ports']
         env = {**core_contracts.REPLICA_ENV, 'BASE_DIR': ENGINE_COMMON['BASE_DIR'],
                'CLUSTER_ADDRESSES': ','.join(nodes[f'ae{i}'] for i in range(3)), 'CLUSTER_PORT_BASE': str(ports['ae_base']),
@@ -961,6 +962,7 @@ except Exception as e:print(json.dumps({'status':0,'error':str(e)}))
                'ARCHIVE_SEGMENT_LENGTH': ARCHIVE_SEGMENT_LENGTH_SETTING,
                'TRANSPORT_IDLE_MODE': ENGINE_COMMON['TRANSPORT_IDLE_MODE'], 'TRANSPORT_DRIVER_MODE': 'embedded',
                'CLUSTER_TIME_UNIT': ENGINE_COMMON['CLUSTER_TIME_UNIT'],
+               'CORE_AUTH_KEYS': self.keys.table('ae'),
                'CORE_AUTH_CREDENTIAL': self.keys.credential('shadow0', 'ae')}
         env.update(core_contracts.REPLICA_KINDS.get(self.m.get('manifest_kind'), {}).get('replica', {}))
         if self.engine_driver() == 'external':
