@@ -425,8 +425,7 @@ CUT_KINDS = {'s17', 's17-ext', 's17-embedded', 's17-n1', 's17-act', 's17-act-emb
 #   shadow-cooldown30    the supplier-loss control: the replica's backup cool-down 30 s
 #   shadow-detectoronly  the re-bootstrap control: the detector counts and never acts (members as shadow-anyverified,
 #                        else nothing is purged below the stopped replica and the detector has nothing to count)
-#   shadow-query         the leader-loss and catalog rows: a 13 s backup query interval (10 s sits below window + 1000,
-#                        a CRITICAL line)
+#   shadow-query         the leader-loss and catalog rows: a 13 s backup query interval
 #   shadow-query-ext     shadow-query with the engines and the replica on the staged aeronmd
 #   shadow-anyverified-ext  shadow-anyverified with the engines and the replica on the staged aeronmd
 REPLICA_KINDS = {
