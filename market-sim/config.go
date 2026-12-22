@@ -2,28 +2,31 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/openexch/tools/market-sim/oms"
 )
 
-// MarketSpec carries per-market engine constraints and sim tuning. Band and
-// tick mirror the core's market config; at start the simulator compares them
-// with GET /api/v2/markets and refuses to run on a mismatch (checkMarkets).
+// MarketSpec carries per-market engine constraints and sim tuning. The engine
+// constraints mirror the core's market config: an installed catalog is refused
+// unless GET /api/v2/markets reports exactly these values (verifyCatalog).
 type MarketSpec struct {
-	ID          int
-	Symbol      string
-	BaseAssetID int
-	BinanceSym  string // lower-case Binance stream symbol; "" = no live feed
+	ID           int
+	Symbol       string // BASE-QUOTE
+	BaseAssetID  int
+	QuoteAssetID int
+	BinanceSym   string // lower-case Binance stream symbol; "" = no live feed
 
-	BandLo oms.Money
-	BandHi oms.Money
-	Tick   oms.Money
+	BandLo      oms.Money // the engine's minPrice
+	BandHi      oms.Money // the engine's maxPrice
+	Tick        oms.Money
+	Lot         oms.Money // also the engine's minQuantity
+	MaxQuantity oms.Money
 
-	// AnchorStart seeds the reference price inside the band; live-source
-	// returns are applied to the anchor, never raw external price levels
-	// (live BTC can sit outside the engine band).
+	// AnchorStart is the reference price until the first live price arrives,
+	// and the start of the fallback walk when none does.
 	AnchorStart oms.Money
 	// VolPerSec is the GBM fallback's per-second log-return stddev.
 	VolPerSec float64
@@ -36,41 +39,65 @@ type MarketSpec struct {
 	BaseFloat oms.Money // base asset
 }
 
+// Every market refuses an order above this notional. The minimum notional is
+// zero: above zero the core refuses every market sell.
+var maxNotional = oms.MustMoney("9000000")
+
+// Codes answers the base and quote asset codes of the symbol.
+func (m MarketSpec) Codes() (base, quote string) {
+	base, quote, _ = strings.Cut(m.Symbol, "-")
+	return base, quote
+}
+
+// Quantity is q as an order quantity this market accepts: whole lots, within
+// the engine's bounds.
+func (m MarketSpec) Quantity(q float64) oms.Money {
+	return oms.QuantityFromFloat(q, m.Lot, m.MaxQuantity)
+}
+
 // DefaultMarkets is the sample table. An installed catalog binds its own
 // market and asset IDs to these symbol-specific trading parameters.
 func DefaultMarkets() []MarketSpec {
-	return []MarketSpec{
-		{
-			ID: 1, Symbol: "BTC-USD", BaseAssetID: 1, BinanceSym: "btcusdt",
-			BandLo: oms.MustMoney("50000"), BandHi: oms.MustMoney("150000"), Tick: oms.MustMoney("1"),
-			AnchorStart: oms.MustMoney("100000"), VolPerSec: 0.0004,
-			MinQty: 0.001, MaxQty: 0.2, BaseFloat: oms.MustMoney("5"),
-		},
-		{
-			ID: 2, Symbol: "ETH-USD", BaseAssetID: 2, BinanceSym: "ethusdt",
-			BandLo: oms.MustMoney("1000"), BandHi: oms.MustMoney("10000"), Tick: oms.MustMoney("0.5"),
-			AnchorStart: oms.MustMoney("3500"), VolPerSec: 0.0005,
-			MinQty: 0.01, MaxQty: 5, BaseFloat: oms.MustMoney("100"),
-		},
-		{
-			ID: 3, Symbol: "SOL-USD", BaseAssetID: 3, BinanceSym: "solusdt",
-			BandLo: oms.MustMoney("50"), BandHi: oms.MustMoney("500"), Tick: oms.MustMoney("0.05"),
-			AnchorStart: oms.MustMoney("150"), VolPerSec: 0.0006,
-			MinQty: 0.1, MaxQty: 100, BaseFloat: oms.MustMoney("2000"),
-		},
-		{
-			ID: 4, Symbol: "XRP-USD", BaseAssetID: 4, BinanceSym: "xrpusdt",
-			BandLo: oms.MustMoney("0.5"), BandHi: oms.MustMoney("10"), Tick: oms.MustMoney("0.001"),
-			AnchorStart: oms.MustMoney("2"), VolPerSec: 0.0006,
-			MinQty: 10, MaxQty: 5000, BaseFloat: oms.MustMoney("100000"),
-		},
-		{
-			ID: 5, Symbol: "DOGE-USD", BaseAssetID: 5, BinanceSym: "dogeusdt",
-			BandLo: oms.MustMoney("0.05"), BandHi: oms.MustMoney("1"), Tick: oms.MustMoney("0.0001"),
-			AnchorStart: oms.MustMoney("0.2"), VolPerSec: 0.0007,
-			MinQty: 100, MaxQty: 50000, BaseFloat: oms.MustMoney("1000000"),
-		},
+	btc := MarketSpec{
+		ID: 1, Symbol: "BTC-USD", BaseAssetID: 1, BinanceSym: "btcusdt",
+		BandLo: oms.MustMoney("1000"), BandHi: oms.MustMoney("1000000"), Tick: oms.MustMoney("0.01"),
+		Lot: oms.MustMoney("0.00001"), MaxQuantity: oms.MustMoney("9000"),
+		AnchorStart: oms.MustMoney("100000"), VolPerSec: 0.0004,
+		MinQty: 0.001, MaxQty: 0.2, BaseFloat: oms.MustMoney("5"),
 	}
+	eth := MarketSpec{
+		ID: 2, Symbol: "ETH-USD", BaseAssetID: 2, BinanceSym: "ethusdt",
+		BandLo: oms.MustMoney("50"), BandHi: oms.MustMoney("50000"), Tick: oms.MustMoney("0.01"),
+		Lot: oms.MustMoney("0.0001"), MaxQuantity: oms.MustMoney("9000"),
+		AnchorStart: oms.MustMoney("3500"), VolPerSec: 0.0005,
+		MinQty: 0.01, MaxQty: 5, BaseFloat: oms.MustMoney("100"),
+	}
+	sol := MarketSpec{
+		ID: 3, Symbol: "SOL-USD", BaseAssetID: 3, BinanceSym: "solusdt",
+		BandLo: oms.MustMoney("1"), BandHi: oms.MustMoney("5000"), Tick: oms.MustMoney("0.01"),
+		Lot: oms.MustMoney("0.001"), MaxQuantity: oms.MustMoney("90000"),
+		AnchorStart: oms.MustMoney("150"), VolPerSec: 0.0006,
+		MinQty: 0.1, MaxQty: 100, BaseFloat: oms.MustMoney("2000"),
+	}
+	xrp := MarketSpec{
+		ID: 4, Symbol: "XRP-USD", BaseAssetID: 4, BinanceSym: "xrpusdt",
+		BandLo: oms.MustMoney("0.01"), BandHi: oms.MustMoney("100"), Tick: oms.MustMoney("0.0001"),
+		Lot: oms.MustMoney("0.1"), MaxQuantity: oms.MustMoney("9000000"),
+		AnchorStart: oms.MustMoney("2"), VolPerSec: 0.0006,
+		MinQty: 10, MaxQty: 5000, BaseFloat: oms.MustMoney("100000"),
+	}
+	doge := MarketSpec{
+		ID: 5, Symbol: "DOGE-USD", BaseAssetID: 5, BinanceSym: "dogeusdt",
+		BandLo: oms.MustMoney("0.001"), BandHi: oms.MustMoney("10"), Tick: oms.MustMoney("0.00001"),
+		Lot: oms.MustMoney("1"), MaxQuantity: oms.MustMoney("9000000"),
+		AnchorStart: oms.MustMoney("0.2"), VolPerSec: 0.0007,
+		MinQty: 100, MaxQty: 50000, BaseFloat: oms.MustMoney("1000000"),
+	}
+	// The USDT pairs trade like their USD twins; only the quote differs.
+	btcUSDT, ethUSDT := btc, eth
+	btcUSDT.ID, btcUSDT.Symbol, btcUSDT.QuoteAssetID = 6, "BTC-USDT", 6
+	ethUSDT.ID, ethUSDT.Symbol, ethUSDT.QuoteAssetID = 7, "ETH-USDT", 6
+	return []MarketSpec{btc, eth, sol, xrp, doge, btcUSDT, ethUSDT}
 }
 
 // Config is the full sim configuration (populated from flags in main.go).
@@ -80,7 +107,6 @@ type Config struct {
 	MarketWSURL      string
 	Markets          []MarketSpec
 	InstalledCatalog bool
-	USDAssetID       int   // shared by every selected market
 	BotBase          int64 // first bot userId; population is contiguous from here
 	BotsPerMarket    int   // makers+takers+noise share this pool per market
 	CanaryBot        int64
@@ -92,7 +118,8 @@ type Config struct {
 	StabilizerBase     int64
 	StabilizerFundMult int64
 
-	// Funding targets per bot (quote side; base side is per-market BaseFloat).
+	// USDFloat is the quote funding target per bot, in its own market's quote
+	// (USD or USDT); the base side is the per-market BaseFloat.
 	USDFloat oms.Money
 
 	// Gateway client settings (flags in main.go).
@@ -107,8 +134,8 @@ type Config struct {
 	SeedWorkers      int               // bot users funded at once
 	FaucetInterval   time.Duration     // least time between two deposits of one user
 
-	// bandMarginPct keeps the anchor this % inside the hard band so the 10%
-	// price collar and band rejects never fire at the edges.
+	// BandMarginPct keeps the reference price this % inside each edge of the
+	// engine band (lo*1.15 and hi*0.85 at 15), so quotes around it stay legal.
 	BandMarginPct float64
 }
 
@@ -122,7 +149,7 @@ func DefaultConfig() Config {
 		CanaryBot:     900999,
 
 		StabilizerEnabled:  false,  // DISABLED 2026-07-15: pro-cyclical clearStale crashed BTC to the band floor in a downmove; needs redesign before re-enabling
-		StabilizerBase:     900900, // one per market: 900900..; clear of the 900001-900050 pool and the 900999 canary
+		StabilizerBase:     900900, // one per market: 900900..; clear of the 900001-900070 pool and the 900999 canary
 		StabilizerFundMult: 50,
 
 		USDFloat:      oms.MustMoney("1000000"),
@@ -178,6 +205,22 @@ func (c *Config) AllBots() []int64 {
 		out = append(out, c.Bots(i)...)
 	}
 	return out
+}
+
+// CanaryMarket hosts the canary's orders: the last, least visible market. The
+// canary is funded in this market's quote.
+func (c *Config) CanaryMarket() MarketSpec { return c.Markets[len(c.Markets)-1] }
+
+// checkUsers refuses a configuration that gives one user two roles.
+func (c *Config) checkUsers() error {
+	seen := map[int64]bool{}
+	for _, u := range c.Users() {
+		if seen[u] {
+			return fmt.Errorf("user %d is assigned twice (bots, stabilizers and the canary must not overlap)", u)
+		}
+		seen[u] = true
+	}
+	return nil
 }
 
 // Users returns every bot user this configuration drives: the trading bots,

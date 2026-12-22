@@ -186,9 +186,9 @@ func edgeFeedCheck(ctx context.Context, edgeFeed *feed.Client, market MarketSpec
 	}
 }
 
-// loadAnchors restores persisted reference prices so the chart continues
-// where it left off across sim restarts instead of snapping back to the
-// configured anchor start.
+// loadAnchors restores persisted reference prices so a restart without the
+// live source continues where it left off instead of snapping back to the
+// configured anchor start. A live price replaces them.
 func loadAnchors(path string, router *refprice.Router) {
 	if path == "" {
 		return
@@ -231,7 +231,7 @@ func run(ctx context.Context, cfg *Config, client *oms.Client, source, binanceUR
 		return fmt.Errorf("seeding bots: %w", err)
 	}
 
-	// Reference price: live Binance returns, GBM fallback, band-anchored.
+	// Reference price: the live Binance mid, GBM fallback, inside the band.
 	var binMkts []refprice.BinanceMarket
 	var gbmMkts []refprice.GBMMarket
 	var bands []refprice.MarketBand
@@ -258,6 +258,10 @@ func run(ctx context.Context, cfg *Config, client *oms.Client, source, binanceUR
 	loadAnchors(anchorFile, router)
 	router.Start()
 	defer router.Stop()
+	// No order before the live price level is known (or the grace is over).
+	if err := router.AwaitLive(ctx); err != nil {
+		return nil // shutting down before the first order
+	}
 
 	// Observed book: the closed loop against the real exchange.
 	feedClient := feed.NewClient(cfg.MarketWSURL, marketIDs)
@@ -298,7 +302,7 @@ func run(ctx context.Context, cfg *Config, client *oms.Client, source, binanceUR
 	var healths []*agents.MarketHealth
 	for i, m := range cfg.Markets {
 		params := agents.MarketParams{
-			ID: m.ID, Symbol: m.Symbol, Tick: m.Tick,
+			ID: m.ID, Symbol: m.Symbol, Tick: m.Tick, Lot: m.Lot, MaxQuantity: m.MaxQuantity,
 			BandLo: m.BandLo, BandHi: m.BandHi,
 			MinQty: m.MinQty, MaxQty: m.MaxQty,
 			BaseFloat: m.BaseFloat.Float(), BaseAssetID: m.BaseAssetID,
@@ -363,11 +367,11 @@ func run(ctx context.Context, cfg *Config, client *oms.Client, source, binanceUR
 	// Phase 3: observability: the sim doubles as the demo canary.
 	if hOpts.Addr != "" {
 		registry := health.NewRegistry()
-		cm := cfg.Markets[len(cfg.Markets)-1] // least-visible market hosts the canary
+		cm := cfg.CanaryMarket()
 		canary := &health.Canary{
 			Client: client, Router: router, Registry: registry, Bot: cfg.CanaryBot,
 			MarketID: cm.ID, Symbol: cm.Symbol, Tick: cm.Tick,
-			BandLo: cm.BandLo, BandHi: cm.BandHi, MinQty: cm.MinQty,
+			BandLo: cm.BandLo, BandHi: cm.BandHi, Qty: cm.Quantity(cm.MinQty),
 		}
 		go canary.Run(ctx)
 
@@ -463,7 +467,7 @@ func run(ctx context.Context, cfg *Config, client *oms.Client, source, binanceUR
 			anchors := ""
 			for _, m := range cfg.Markets {
 				if st, ok := router.Snapshot(m.Symbol); ok {
-					anchors += fmt.Sprintf(" %s=%.2f", m.Symbol, st.Anchor)
+					anchors += fmt.Sprintf(" %s=%.6g", m.Symbol, st.Anchor)
 				}
 			}
 			log.Printf("[run] source=%s%s | %s", router.ActiveSource(), anchors, stats.Summary())

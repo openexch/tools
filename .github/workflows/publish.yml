@@ -262,7 +262,7 @@ jobs:
             --repo "${COMPONENT}" --sha "${SOURCE_SHA}" --short-sha "${SHORT_SHA}" --ref "${REF}" --tag "${TAG}" \
             --channel "${CHANNEL}" --version "${VERSION}" --built-at "${BUILT_AT}" --run-id "${GITHUB_RUN_ID}" \
             --interfaces interfaces.json
-          jq -e '.contract == 2 and .provides["market-sim-catalog"] == 1' pkg/files/manifest.json
+          jq -e '.contract == 2 and .provides["market-sim-catalog"] == 2' pkg/files/manifest.json
           python3 -I .github/scripts/package.py sums pkg/files --out SHA256SUMS
 
       - name: Round-trip through a local OCI layout

@@ -61,3 +61,23 @@ func TestMoneyJSON(t *testing.T) {
 		t.Fatalf("UnmarshalJSON = %d, %v", back, err)
 	}
 }
+
+func TestQuantityFromFloat(t *testing.T) {
+	doge, btc := MustMoney("1"), MustMoney("0.00001")
+	for _, c := range []struct {
+		q        float64
+		lot, max Money
+		want     string
+	}{
+		{0.05, doge, MustMoney("9000000"), "1.00000000"}, // less than a lot is no order: one lot
+		{123.987, doge, MustMoney("9000000"), "123.00000000"},
+		{1e9, doge, MustMoney("9000000"), "9000000.00000000"},
+		{0.0012399, btc, MustMoney("9000"), "0.00123000"},
+		{0.3, MustMoney("0.1"), MustMoney("9000000"), "0.30000000"},
+		{0, btc, MustMoney("9000"), "0.00001000"},
+	} {
+		if got := QuantityFromFloat(c.q, c.lot, c.max).String(); got != c.want {
+			t.Errorf("%g in lots of %s: %s, want %s", c.q, c.lot, got, c.want)
+		}
+	}
+}

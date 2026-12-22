@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"log"
-	"math"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -13,8 +12,9 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// BinanceSource follows real Binance public streams (@bookTicker for mid
-// moves, @trade for taker flow) and converts them to reference returns.
+// BinanceSource follows real Binance public streams (@bookTicker for the
+// mid, @trade for taker flow). Markets with the same Binance symbol share one
+// pair of streams.
 // It reconnects on failure and drops rather than blocks on a slow consumer.
 type BinanceSource struct {
 	baseURL string // wss://stream.binance.com:9443/ws
@@ -24,7 +24,6 @@ type BinanceSource struct {
 	lastMsg atomic.Int64 // unix nanos of last useful message across markets
 
 	mu      sync.Mutex
-	mids    map[string]float64 // binance sym -> last mid
 	started bool
 	cancel  context.CancelFunc
 	wg      sync.WaitGroup
@@ -66,7 +65,6 @@ func NewBinanceSource(baseURL string, markets []BinanceMarket) *BinanceSource {
 		baseURL: baseURL,
 		markets: markets,
 		ticks:   make(chan RefTick, 1024),
-		mids:    map[string]float64{},
 	}
 }
 
@@ -90,19 +88,22 @@ func (b *BinanceSource) Start() {
 	b.started = true
 	ctx, cancel := context.WithCancel(context.Background())
 	b.cancel = cancel
+	symbols := map[string][]string{} // binance sym -> sim symbols
 	for _, m := range b.markets {
-		if m.BinanceSym == "" {
-			continue
+		if m.BinanceSym != "" {
+			symbols[m.BinanceSym] = append(symbols[m.BinanceSym], m.Symbol)
 		}
-		m := m
+	}
+	for bin, sims := range symbols {
+		bin, sims := bin, sims
 		b.wg.Add(2)
 		go func() {
 			defer b.wg.Done()
-			b.streamLoop(ctx, m, m.BinanceSym+"@bookTicker", b.handleBookTicker)
+			b.streamLoop(ctx, sims, bin+"@bookTicker", b.handleBookTicker)
 		}()
 		go func() {
 			defer b.wg.Done()
-			b.streamLoop(ctx, m, m.BinanceSym+"@trade", b.handleTrade)
+			b.streamLoop(ctx, sims, bin+"@trade", b.handleTrade)
 		}()
 	}
 }
@@ -119,7 +120,7 @@ func (b *BinanceSource) Stop() {
 	}
 }
 
-func (b *BinanceSource) streamLoop(ctx context.Context, m BinanceMarket, stream string, handle func(BinanceMarket, []byte)) {
+func (b *BinanceSource) streamLoop(ctx context.Context, sims []string, stream string, handle func([]string, []byte)) {
 	url := b.baseURL + "/" + stream
 	for {
 		select {
@@ -152,7 +153,7 @@ func (b *BinanceSource) streamLoop(ctx context.Context, m BinanceMarket, stream 
 				conn.Close()
 				break
 			}
-			handle(m, msg)
+			handle(sims, msg)
 		}
 		select {
 		case <-ctx.Done():
@@ -162,7 +163,7 @@ func (b *BinanceSource) streamLoop(ctx context.Context, m BinanceMarket, stream 
 	}
 }
 
-func (b *BinanceSource) handleBookTicker(m BinanceMarket, msg []byte) {
+func (b *BinanceSource) handleBookTicker(sims []string, msg []byte) {
 	var t binanceBookTicker
 	if err := json.Unmarshal(msg, &t); err != nil {
 		return
@@ -174,18 +175,12 @@ func (b *BinanceSource) handleBookTicker(m BinanceMarket, msg []byte) {
 	}
 	mid := (bid + ask) / 2
 	b.lastMsg.Store(time.Now().UnixNano())
-
-	b.mu.Lock()
-	prev := b.mids[m.BinanceSym]
-	b.mids[m.BinanceSym] = mid
-	b.mu.Unlock()
-	if prev <= 0 || mid == prev {
-		return
+	for _, sym := range sims {
+		b.emit(RefTick{Symbol: sym, Mid: mid, At: time.Now()})
 	}
-	b.emit(RefTick{Symbol: m.Symbol, LogReturn: math.Log(mid / prev), At: time.Now()})
 }
 
-func (b *BinanceSource) handleTrade(m BinanceMarket, msg []byte) {
+func (b *BinanceSource) handleTrade(sims []string, msg []byte) {
 	var t binanceTrade
 	if err := json.Unmarshal(msg, &t); err != nil || t.EventType != "trade" {
 		return
@@ -200,7 +195,9 @@ func (b *BinanceSource) handleTrade(m BinanceMarket, msg []byte) {
 	if t.IsBuyerMaker {
 		side = "SELL"
 	}
-	b.emit(RefTick{Symbol: m.Symbol, TakerSide: side, Qty: qty, At: time.Now()})
+	for _, sym := range sims {
+		b.emit(RefTick{Symbol: sym, TakerSide: side, Qty: qty, At: time.Now()})
+	}
 }
 
 func (b *BinanceSource) emit(t RefTick) {

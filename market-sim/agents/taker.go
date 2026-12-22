@@ -21,18 +21,18 @@ type Taker struct {
 	Env    Env
 
 	BaseRate  float64 // arrivals/sec at quiet flow
-	SlipTicks int     // how deep past the touch the IOC reaches
+	SlipSteps int     // how deep past the touch the IOC reaches, in quote steps
 
 	seq int64
 }
 
 func NewTaker(bot int64, p MarketParams, env Env) *Taker {
-	return &Taker{Bot: bot, Params: p, Env: env, BaseRate: 0.4, SlipTicks: 3}
+	return &Taker{Bot: bot, Params: p, Env: env, BaseRate: 0.4, SlipSteps: 3}
 }
 
 // Tick performs one Poisson draw for the elapsed interval and maybe trades.
 func (t *Taker) Tick(ctx context.Context, dt time.Duration) {
-	if t.Env.Health != nil && t.Env.Health.Paused() {
+	if t.Env.paused(t.Params.Symbol) {
 		return
 	}
 	state, ok := t.Env.Router.Snapshot(t.Params.Symbol)
@@ -74,11 +74,12 @@ func (t *Taker) Tick(ctx context.Context, dt time.Duration) {
 	if ref <= 0 {
 		ref = state.Anchor
 	}
-	slip := t.SlipTicks
+	slip := t.SlipSteps
 	if side == "SELL" {
 		slip = -slip
 	}
-	price := t.Params.offsetTicks(t.Params.legalPrice(ref), slip)
+	touch := t.Params.legalPrice(ref)
+	price := t.Params.offsetSteps(touch, slip, t.Params.quoteStep(touch))
 
 	qty := dist.ClampQuantity(
 		dist.ParetoQuantity(t.Params.MinQty*2, 1.5),
@@ -87,7 +88,7 @@ func (t *Taker) Tick(ctx context.Context, dt time.Duration) {
 	t.seq++
 	resp, err := t.Env.Client.CreateOrder(ctx, oms.CreateOrderRequest{
 		UserID: t.Bot, MarketID: t.Params.ID, Side: side, OrderType: "LIMIT",
-		TimeInForce: "IOC", Price: &price, Quantity: oms.MoneyFromFloat(qty),
+		TimeInForce: "IOC", Price: &price, Quantity: t.Params.quantity(qty),
 	})
 	if err != nil {
 		t.Env.Stats.Errors.Add(1)

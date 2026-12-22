@@ -120,7 +120,7 @@ class Manifest(unittest.TestCase):
                                         "builtAt", "runId", "provides", "requires"])
         self.assertEqual(m["contract"], 2)
         self.assertEqual(m["provides"], {**core_expected.PROVIDES, **sim_describe()["provides"]})
-        self.assertEqual(m["provides"], {"market-catalog": 1, "market-sim-catalog": 1})
+        self.assertEqual(m["provides"], {"market-catalog": 1, "market-sim-catalog": 2})
         self.assertEqual(m["moneySchemaSha256"], core_expected.MONEY_SCHEMA["sha256"])
         for gone in ("features", "moneySchemaVersion", "moneySchemaRef"):
             self.assertNotIn(gone, m)

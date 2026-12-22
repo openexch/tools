@@ -13,7 +13,7 @@ import (
 )
 
 // Canary actively proves the order lifecycle end-to-end on a dedicated bot:
-// create a resting far-from-touch order (inside the 10% price collar!),
+// create a resting far-from-touch order (inside the price collar!),
 // see it reach NEW (201 is PENDING_NEW; NEW is the matching engine's ack),
 // cancel it, see it CANCELLED. The passive agents prove
 // fills; the canary proves the path even when the market is quiet.
@@ -29,7 +29,7 @@ type Canary struct {
 	Tick     oms.Money
 	BandLo   oms.Money
 	BandHi   oms.Money
-	MinQty   float64
+	Qty      oms.Money
 
 	Interval time.Duration // default 20s
 	SLA      time.Duration // per-leg deadline, default 5s
@@ -72,6 +72,9 @@ func (c *Canary) cycle(ctx context.Context) (bool, string) {
 	if !okState {
 		return false, "no reference price"
 	}
+	if state.OutOfBand {
+		return false, "live price outside the band margin: " + c.Symbol + " sends no orders"
+	}
 	start := time.Now()
 
 	// 5% below the anchor: deep out of the money but inside the collar.
@@ -79,7 +82,7 @@ func (c *Canary) cycle(ctx context.Context) (bool, string) {
 	c.seq++
 	resp, err := c.Client.CreateOrder(ctx, oms.CreateOrderRequest{
 		UserID: c.Bot, MarketID: c.MarketID, Side: "BUY", OrderType: "LIMIT",
-		TimeInForce: "GTC", Price: &price, Quantity: oms.MoneyFromFloat(c.MinQty),
+		TimeInForce: "GTC", Price: &price, Quantity: c.Qty,
 	})
 	if err != nil {
 		return false, "create: " + err.Error()

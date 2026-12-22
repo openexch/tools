@@ -6,6 +6,7 @@ package agents
 
 import (
 	"log"
+	"math"
 	"sync"
 	"time"
 
@@ -20,10 +21,13 @@ type MarketParams struct {
 	ID     int
 	Symbol string
 	Tick   oms.Money
-	BandLo oms.Money
-	BandHi oms.Money
-	MinQty float64
-	MaxQty float64
+	Lot    oms.Money // also the smallest order
+	// MaxQuantity is the engine's largest order; MaxQty is the agents' own cap.
+	MaxQuantity oms.Money
+	BandLo      oms.Money
+	BandHi      oms.Money
+	MinQty      float64
+	MaxQty      float64
 	// BaseFloat is the per-bot base-asset funding target (inventory pivot).
 	BaseFloat float64
 	// BaseAssetID for balance lookups during reconcile.
@@ -98,7 +102,48 @@ func (p MarketParams) legalPrice(f float64) oms.Money {
 	return oms.MoneyFromFloat(f).RoundToTick(p.Tick).Clamp(p.BandLo, p.BandHi)
 }
 
-// offsetTicks shifts a price by n ticks (n may be negative), staying in band.
-func (p MarketParams) offsetTicks(m oms.Money, n int) oms.Money {
-	return (m + oms.Money(n)*p.Tick).Clamp(p.BandLo, p.BandHi)
+// quoteStepBps is the distance between two neighbouring quote prices.
+const quoteStepBps = 1.5
+
+// quoteStep is the spacing of the agents' prices around ref: about
+// quoteStepBps of it, a whole number of ticks and at least one. It keeps two
+// significant digits, so small moves of ref do not change the grid.
+func (p MarketParams) quoteStep(ref oms.Money) oms.Money {
+	n := int64(math.Round(ref.Float() * quoteStepBps / 10_000 / p.Tick.Float()))
+	digit := int64(1)
+	for n/digit >= 100 {
+		digit *= 10
+	}
+	n = (n + digit/2) / digit * digit
+	if n < 1 {
+		n = 1
+	}
+	return oms.Money(n) * p.Tick
+}
+
+// quoteCenter is the reference price on the quote grid, and the grid's step.
+func (p MarketParams) quoteCenter(anchor float64) (center, step oms.Money) {
+	ref := p.legalPrice(anchor)
+	step = p.quoteStep(ref)
+	return ref.RoundToTick(step).Clamp(p.BandLo, p.BandHi), step
+}
+
+// offsetSteps shifts a price by n quote steps (n may be negative), staying in band.
+func (p MarketParams) offsetSteps(m oms.Money, n int, step oms.Money) oms.Money {
+	return (m + oms.Money(n)*step).Clamp(p.BandLo, p.BandHi)
+}
+
+// quantity is q as an order quantity the engine accepts.
+func (p MarketParams) quantity(q float64) oms.Money {
+	return oms.QuantityFromFloat(q, p.Lot, p.MaxQuantity)
+}
+
+// paused reports whether the market takes no new orders: a breaker or operator
+// pause, or a live price outside the band margin.
+func (e Env) paused(symbol string) bool {
+	if e.Health != nil && e.Health.Paused() {
+		return true
+	}
+	state, ok := e.Router.Snapshot(symbol)
+	return !ok || state.OutOfBand
 }

@@ -46,7 +46,7 @@ const maxRefusals = 20
 type Target struct {
 	UserID    int64
 	USD       oms.Money
-	USDAsset  int       // quote asset id (zero in the sample catalog)
+	USDAsset  int       // the id of the quote asset USD is paid in (USD or USDT)
 	BaseAsset int       // a base asset id of zero is valid
 	BaseFloat oms.Money // target base-asset float
 }

@@ -10,13 +10,13 @@ import (
 // regime is the per-market trend state machine that gives the demo visible
 // price action: real crypto at minute scale is nearly flat, so calm periods
 // alternate with randomized pump/dump events whose drift rides ON TOP of
-// the active source's returns. All drift still passes the router's guards
+// the fallback source's returns. The live price is never bent by a regime. All drift still passes the router's guards
 // (per-tick cap + rolling-60s cap under the exchange circuit breaker).
 type regime struct {
 	state      regimeState
 	drift      float64 // log-return per second while in PUMP/DUMP
 	until      time.Time
-	anchorHome float64 // log of AnchorStart: distance biases event direction
+	anchorHome float64 // log of the price the fallback started from: distance biases event direction
 }
 
 type regimeState int
@@ -49,11 +49,11 @@ const (
 	driftMax    = 0.0007
 )
 
-func newRegime(anchorStart float64) *regime {
+func newRegime(home float64) *regime {
 	return &regime{
 		state:      regimeCalm,
 		until:      time.Now().Add(jitterSec(20, calmMaxSec)), // first event comes sooner
-		anchorHome: math.Log(anchorStart),
+		anchorHome: math.Log(home),
 	}
 }
 

@@ -20,13 +20,13 @@ type Maker struct {
 	Env    Env
 
 	Levels       int           // ladder depth per side
-	BaseSpread   int           // ticks between anchor and the first level
-	RefreshDrift int           // re-quote when the anchor moved this many ticks
+	BaseSpread   int           // quote steps between anchor and the first level
+	RefreshDrift int           // re-quote when the anchor moved this many quote steps
 	TTLMean      time.Duration // exponential order lifetime
 	SkewStrength float64       // ImbalanceSkew strength
-	// InvSkewTicksMax caps the inventory-driven quote shift (Avellaneda-
+	// InvSkewStepsMax caps the inventory-driven quote shift (Avellaneda-
 	// Stoikov flavor: long inventory shifts quotes down to sell it off).
-	InvSkewTicksMax int
+	InvSkewStepsMax int
 	// RebalanceFrac: when |inventory delta| exceeds this fraction of the
 	// base float, place an aggressive reducing order during reconcile.
 	RebalanceFrac float64
@@ -51,7 +51,7 @@ func NewMaker(bot int64, p MarketParams, env Env) *Maker {
 		Bot: bot, Params: p, Env: env,
 		Levels: 3, BaseSpread: 2, RefreshDrift: 6,
 		TTLMean: 25 * time.Second, SkewStrength: 0.2,
-		InvSkewTicksMax: 6, RebalanceFrac: 0.3,
+		InvSkewStepsMax: 6, RebalanceFrac: 0.3,
 		orders: map[string]*makerOrder{},
 		// Stagger first reconciles across the population.
 		nextRecAt: time.Now().Add(time.Duration(rand.Int63n(int64(30 * time.Second)))),
@@ -92,14 +92,14 @@ func (m *Maker) Step(ctx context.Context) {
 		return
 	}
 	book := m.Env.Feed.View(m.Params.ID)
-	skewTicks := int(dist.ImbalanceSkew(book.Imbalance, m.SkewStrength) * 8)
-	skewTicks += m.inventorySkewTicks()
-	center := m.Params.legalPrice(state.Anchor)
-	center = m.Params.offsetTicks(center, skewTicks)
+	skew := int(dist.ImbalanceSkew(book.Imbalance, m.SkewStrength) * 8)
+	skew += m.inventorySkewSteps()
+	center, step := m.Params.quoteCenter(state.Anchor)
+	center = m.Params.offsetSteps(center, skew, step)
 	now := time.Now()
 
 	// 1. Cancel quotes that aged out or drifted from the current center.
-	drift := oms.Money(m.RefreshDrift) * m.Params.Tick
+	drift := oms.Money(m.RefreshDrift) * step
 	for id, o := range m.orders {
 		expired := now.Sub(o.placedAt) > o.ttl
 		drifted := o.price > center+drift || o.price < center-drift
@@ -122,7 +122,7 @@ func (m *Maker) Step(ctx context.Context) {
 
 	// 2. Top the ladder back up to Levels per side (unless the market is
 	// paused by a breaker/halt or this bot is backing off).
-	if (m.Env.Health != nil && m.Env.Health.Paused()) || now.Before(m.holdOff) {
+	if m.Env.paused(m.Params.Symbol) || now.Before(m.holdOff) {
 		return
 	}
 	counts := map[string]int{}
@@ -131,7 +131,7 @@ func (m *Maker) Step(ctx context.Context) {
 	}
 	for _, side := range []string{"BUY", "SELL"} {
 		for counts[side] < m.Levels {
-			if !m.place(ctx, side, center) {
+			if !m.place(ctx, side, center, step) {
 				return
 			}
 			counts[side]++
@@ -139,24 +139,24 @@ func (m *Maker) Step(ctx context.Context) {
 	}
 }
 
-// inventorySkewTicks shifts the quote center against accumulated inventory:
+// inventorySkewSteps shifts the quote center against accumulated inventory:
 // long inventory -> quote lower (sell it off), short -> higher.
-func (m *Maker) inventorySkewTicks() int {
+func (m *Maker) inventorySkewSteps() int {
 	if m.Params.BaseFloat <= 0 {
 		return 0
 	}
 	frac := m.invDelta / m.Params.BaseFloat // -1..+1-ish
-	ticks := int(-frac * float64(m.InvSkewTicksMax) * 2)
-	if ticks > m.InvSkewTicksMax {
-		ticks = m.InvSkewTicksMax
+	steps := int(-frac * float64(m.InvSkewStepsMax) * 2)
+	if steps > m.InvSkewStepsMax {
+		steps = m.InvSkewStepsMax
 	}
-	if ticks < -m.InvSkewTicksMax {
-		ticks = -m.InvSkewTicksMax
+	if steps < -m.InvSkewStepsMax {
+		steps = -m.InvSkewStepsMax
 	}
-	return ticks
+	return steps
 }
 
-func (m *Maker) place(ctx context.Context, side string, center oms.Money) bool {
+func (m *Maker) place(ctx context.Context, side string, center, step oms.Money) bool {
 	if !m.Env.Governor.Allow(m.Bot) {
 		m.Env.Stats.Throttled.Add(1)
 		return false
@@ -169,7 +169,7 @@ func (m *Maker) place(ctx context.Context, side string, center oms.Money) bool {
 	if side == "BUY" {
 		offset = -offset
 	}
-	price := m.Params.offsetTicks(center, offset)
+	price := m.Params.offsetSteps(center, offset, step)
 	qty := dist.ClampQuantity(
 		dist.ParetoQuantity(m.Params.MinQty*3, 1.5),
 		m.Params.MinQty, m.Params.MaxQty,
@@ -177,7 +177,7 @@ func (m *Maker) place(ctx context.Context, side string, center oms.Money) bool {
 	m.seq++
 	req := oms.CreateOrderRequest{
 		UserID: m.Bot, MarketID: m.Params.ID, Side: side, OrderType: "LIMIT",
-		TimeInForce: "GTC", Price: &price, Quantity: oms.MoneyFromFloat(qty),
+		TimeInForce: "GTC", Price: &price, Quantity: m.Params.quantity(qty),
 	}
 	resp, err := m.Env.Client.CreateOrder(ctx, req)
 	if err != nil {
@@ -271,7 +271,7 @@ func (m *Maker) Reconcile(ctx context.Context) {
 }
 
 func (m *Maker) rebalance(ctx context.Context) {
-	if m.Env.Health != nil && m.Env.Health.Paused() {
+	if m.Env.paused(m.Params.Symbol) {
 		return
 	}
 	if !m.Env.Governor.Allow(m.Bot) {
@@ -290,12 +290,13 @@ func (m *Maker) rebalance(ctx context.Context) {
 	if side == "SELL" {
 		slip = -2
 	}
-	price := m.Params.offsetTicks(m.Params.legalPrice(ref), slip)
+	touch := m.Params.legalPrice(ref)
+	price := m.Params.offsetSteps(touch, slip, m.Params.quoteStep(touch))
 	qty := dist.ClampQuantity(absF(m.invDelta)/4, m.Params.MinQty, m.Params.MaxQty)
 	m.seq++
 	resp, err := m.Env.Client.CreateOrder(ctx, oms.CreateOrderRequest{
 		UserID: m.Bot, MarketID: m.Params.ID, Side: side, OrderType: "LIMIT",
-		TimeInForce: "IOC", Price: &price, Quantity: oms.MoneyFromFloat(qty),
+		TimeInForce: "IOC", Price: &price, Quantity: m.Params.quantity(qty),
 	})
 	if err != nil {
 		m.Env.Stats.Errors.Add(1)

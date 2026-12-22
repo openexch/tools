@@ -1,7 +1,7 @@
 // market-sim: agent-based market simulator and synthetic demo health check
 // for the Open Exchange stack. Drives the real user path (the gateway REST
 // API, /api/v2) with maker, taker and noise agents anchored to a pluggable
-// reference price (live Binance returns or a GBM fallback). Every bot user
+// reference price (the live Binance mid or a GBM fallback). Every bot user
 // authenticates with its own API key and every create, amend, keyed cancel
 // and deposit carries its own Idempotency-Key. See README.md.
 package main
@@ -94,6 +94,9 @@ func main() {
 		if err := cfg.checkCatalogCaps(); err != nil {
 			refuseConfig("SIM_FAUCET_MAX", "%v", err)
 		}
+	}
+	if err := cfg.checkUsers(); err != nil {
+		refuseConfig("-bot-base", "%v", err)
 	}
 	if cfg.SeedWorkers, err = strconv.Atoi(*seedWorkers); err != nil || cfg.SeedWorkers < 1 {
 		refuseConfig("SIM_SEED_WORKERS", "-seed-workers %q: want a whole number of at least 1", *seedWorkers)
@@ -336,7 +339,7 @@ func seed(ctx context.Context, cfg *Config, client *oms.Client) error {
 				usd, base = usd*3, base*3
 			}
 			targets = append(targets, accounts.Target{
-				UserID: bot, USDAsset: cfg.USDAssetID, USD: usd,
+				UserID: bot, USDAsset: m.QuoteAssetID, USD: usd,
 				BaseAsset: m.BaseAssetID, BaseFloat: base,
 			})
 		}
@@ -350,13 +353,13 @@ func seed(ctx context.Context, cfg *Config, client *oms.Client) error {
 		}
 		for i, m := range cfg.Markets {
 			targets = append(targets, accounts.Target{
-				UserID: cfg.StabilizerBot(i), USDAsset: cfg.USDAssetID, USD: cfg.USDFloat * oms.Money(mult),
+				UserID: cfg.StabilizerBot(i), USDAsset: m.QuoteAssetID, USD: cfg.USDFloat * oms.Money(mult),
 				BaseAsset: m.BaseAssetID, BaseFloat: m.BaseFloat * oms.Money(mult),
 			})
 		}
 	}
-	// The canary places bids and needs only the installed quote asset.
-	targets = append(targets, accounts.Target{UserID: cfg.CanaryBot, USDAsset: cfg.USDAssetID, USD: cfg.USDFloat})
+	// The canary places bids and needs only its market's quote asset.
+	targets = append(targets, accounts.Target{UserID: cfg.CanaryBot, USDAsset: cfg.CanaryMarket().QuoteAssetID, USD: cfg.USDFloat})
 	s := &accounts.Seeder{Client: client, FaucetMax: cfg.FaucetMax, Workers: cfg.SeedWorkers, FaucetInterval: cfg.FaucetInterval}
 	// Retry the whole pass on transient failure (e.g. the core briefly
 	// unavailable at boot): a crash here disarms the sim service and takes the
@@ -404,18 +407,18 @@ func onceCheck(ctx context.Context, cfg *Config, client *oms.Client) error {
 			return err
 		}
 	}
-	m := cfg.Markets[0]
+	m := cfg.CanaryMarket()
 	bot := cfg.CanaryBot
 
 	// Fund the canary enough for one far bid.
 	s := &accounts.Seeder{Client: client, FaucetMax: cfg.FaucetMax, Workers: cfg.SeedWorkers, FaucetInterval: cfg.FaucetInterval}
-	if _, err := s.Seed(ctx, []accounts.Target{{UserID: bot, USDAsset: cfg.USDAssetID, USD: cfg.USDFloat}}); err != nil {
+	if _, err := s.Seed(ctx, []accounts.Target{{UserID: bot, USDAsset: m.QuoteAssetID, USD: cfg.USDFloat}}); err != nil {
 		return err
 	}
 
 	// Bid pinned to the band floor: deep out of the money, engine-legal.
 	price := m.BandLo.RoundToTick(m.Tick)
-	qty := oms.MoneyFromFloat(m.MinQty)
+	qty := m.Quantity(m.MinQty)
 	resp, err := client.CreateOrder(ctx, oms.CreateOrderRequest{
 		UserID: bot, MarketID: m.ID, Side: "BUY", OrderType: "LIMIT",
 		TimeInForce: "GTC", Price: &price, Quantity: qty,

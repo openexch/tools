@@ -28,8 +28,8 @@ func TestInstalledCatalogSelection(t *testing.T) {
 	}
 	for i, expected := range []string{"BTC-USD", "DOGE-USD", "ETH-USD", "SOL-USD", "XRP-USD"} {
 		m := cfg.Markets[i]
-		if m.ID != i+1 || m.BaseAssetID != []int{0, 1, 2, 3, 5}[i] || m.Symbol != expected || cfg.USDAssetID != 4 {
-			t.Fatalf("market %d got %+v, USD %d", i+1, m, cfg.USDAssetID)
+		if m.ID != i+1 || m.BaseAssetID != []int{0, 1, 2, 3, 5}[i] || m.Symbol != expected || m.QuoteAssetID != 4 {
+			t.Fatalf("market %d got %+v", i+1, m)
 		}
 	}
 	cfg.FaucetMax[0] = oms.MustMoney("10000")
@@ -45,7 +45,8 @@ func TestInstalledCatalogSelection(t *testing.T) {
 		"catalog:1:BTC-USD:0:64", "catalog:1:BTC-USD:0:0", "catalog:1:EUR-USD:0:4",
 		"catalog:1:BTC-USD:0:4,1:ETH-USD:1:4", "catalog:1:BTC-USD:0:4,2:BTC-USD:1:4",
 		"catalog:1:BTC-USD:0:4,2:ETH-USD:0:4", "catalog:1:BTC-USD:0:4,2:ETH-USD:1:3",
-		"catalog:1:BTC-USD:0:4,2:ETH-USD:4:4", "catalog:1:BTC-USD:00:4", "catalog:1:BTC-USD:0:4,ETH-USD",
+		"catalog:1:BTC-USD:0:4,2:ETH-USD:4:4", "catalog:1:BTC-USD:0:4,6:BTC-USDT:1:5",
+		"catalog:1:BTC-USD:0:4,6:BTC-USDT:0:4", "catalog:1:BTC-USD:0:4,6:ETH-USDT:1:0", "catalog:1:BTC-USD:00:4", "catalog:1:BTC-USD:0:4,ETH-USD",
 	} {
 		c := DefaultConfig()
 		if err := c.SelectMarkets(bad); err == nil {
@@ -57,8 +58,8 @@ func TestInstalledCatalogSelection(t *testing.T) {
 // A non-default market ID, a base ID of zero, and USD in another slot.
 const btcCatalog = `{"configVersion":1,
 "markets":[{"marketId":"7","symbol":"BTC-USD","baseAsset":"BTC","quoteAsset":"USD","baseAssetId":"0","quoteAssetId":"4",
-"tickSize":"1","lotSize":"0.00000001","minPrice":"50000","maxPrice":"150000","minQuantity":"0.00000001",
-"maxQuantity":"1000000","minNotional":"0","maxNotional":"92233720368.54775807"}],
+"tickSize":"0.01","lotSize":"0.00001","minPrice":"1000","maxPrice":"1000000","minQuantity":"0.00001",
+"maxQuantity":"9000","minNotional":"0","maxNotional":"9000000"}],
 "assets":[{"assetId":"4","code":"USD","scale":8},{"assetId":"0","code":"BTC","scale":8}]}`
 
 func installedBTC(t *testing.T) Config {
@@ -80,10 +81,11 @@ func TestInstalledCatalogRejectsBeforeFundingOrOrders(t *testing.T) {
 		{`"baseAssetId":"0",`, ""}, {`"baseAssetId":"0"`, `"baseAssetId":null`},
 		{`"quoteAssetId":"4"`, `"quoteAssetId":"0"`}, {`"assetId":"0"`, `"assetId":"4"`},
 		{`"code":"BTC"`, `"code":"SOL"`}, {`"scale":8`, `"scale":7`},
-		{`"tickSize":"1"`, `"tickSize":"0.1"`}, {`"lotSize":"0.00000001"`, `"lotSize":"0.1"`},
-		{`"minPrice":"50000"`, `"minPrice":"1"`}, {`"maxPrice":"150000"`, `"maxPrice":"50001"`},
-		{`"minQuantity":"0.00000001"`, `"minQuantity":"1"`}, {`"maxQuantity":"1000000"`, `"maxQuantity":"1"`},
-		{`"minNotional":"0",`, ""}, {`"maxNotional":"92233720368.54775807"`, `"maxNotional":"1"`},
+		{`"tickSize":"0.01"`, `"tickSize":"1"`}, {`"lotSize":"0.00001"`, `"lotSize":"0.00000001"`},
+		{`"minPrice":"1000"`, `"minPrice":"50000"`}, {`"maxPrice":"1000000"`, `"maxPrice":"150000"`},
+		{`"minQuantity":"0.00001"`, `"minQuantity":"0.00000001"`}, {`"maxQuantity":"9000"`, `"maxQuantity":"1000000"`},
+		{`"minNotional":"0",`, ""}, {`"minNotional":"0"`, `"minNotional":"1"`},
+		{`"maxNotional":"9000000"`, `"maxNotional":"92233720368.54775807"`},
 	} {
 		t.Run(change[0], func(t *testing.T) {
 			body := strings.Replace(btcCatalog, change[0], change[1], 1)

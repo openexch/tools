@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,9 +18,25 @@ func (c *Config) installCatalog(rows string) error {
 		templates[m.Symbol] = m
 	}
 	used := map[int]bool{}
-	assets := map[int]bool{}
+	// Markets may share an asset, so an asset code and its ID must agree in
+	// both directions over all rows.
+	ids := map[string]int{}
+	codes := map[int]string{}
+	bind := func(code, field string) (int, error) {
+		id, err := strconv.Atoi(field)
+		if err != nil || strconv.Itoa(id) != field || id < 0 || id >= 64 {
+			return 0, fmt.Errorf("invalid %s asset ID %q", code, field)
+		}
+		if other, ok := codes[id]; ok && other != code {
+			return 0, fmt.Errorf("asset ID %d is given to both %s and %s", id, other, code)
+		}
+		if other, ok := ids[code]; ok && other != id {
+			return 0, fmt.Errorf("%s has two asset IDs, %d and %d", code, other, id)
+		}
+		ids[code], codes[id] = id, code
+		return id, nil
+	}
 	var markets []MarketSpec
-	usd := -1
 	for _, row := range strings.Split(rows, ",") {
 		f := strings.Split(row, ":")
 		if len(f) != 4 {
@@ -37,44 +52,52 @@ func (c *Config) installCatalog(rows string) error {
 			return fmt.Errorf("invalid or repeated market ID %q", f[0])
 		}
 		used[id] = true
-		base, err := strconv.Atoi(f[2])
-		if err != nil || strconv.Itoa(base) != f[2] || base < 0 || base >= 64 || assets[base] {
-			return fmt.Errorf("invalid or repeated base ID %q", f[2])
+		m.ID = id
+		base, quote := m.Codes()
+		if m.BaseAssetID, err = bind(base, f[2]); err != nil {
+			return err
 		}
-		assets[base] = true
-		quote, err := strconv.Atoi(f[3])
-		if err != nil || strconv.Itoa(quote) != f[3] || quote < 0 || quote >= 64 || assets[quote] || (usd != -1 && usd != quote) {
-			return fmt.Errorf("invalid or inconsistent USD ID %q", f[3])
+		if m.QuoteAssetID, err = bind(quote, f[3]); err != nil {
+			return err
 		}
-		usd = quote
-		m.ID, m.BaseAssetID = id, base
 		markets = append(markets, m)
 	}
 	// Keep the bot pools stable on a reordered input.
 	sort.Slice(markets, func(i, j int) bool { return markets[i].ID < markets[j].ID })
-	c.Markets, c.USDAssetID, c.InstalledCatalog = markets, usd, true
+	c.Markets, c.InstalledCatalog = markets, true
 	return nil
+}
+
+// assetFloats is the normal bot's funding target of every distinct asset the
+// selected markets use.
+func (c *Config) assetFloats() map[int]oms.Money {
+	out := map[int]oms.Money{}
+	for _, m := range c.Markets {
+		out[m.BaseAssetID] = m.BaseFloat
+		out[m.QuoteAssetID] = c.USDFloat
+	}
+	return out
 }
 
 // The installed profile funds one normal bot float per request. The
 // larger depth targets are still chunked and paced by the seeder.
 func (c *Config) checkCatalogCaps() error {
-	if len(c.FaucetMax) != len(c.Markets)+1 || c.FaucetMax[c.USDAssetID] != c.USDFloat {
-		return errors.New("expected the simulator limits for the installed assets including USD")
+	want := c.assetFloats()
+	if len(c.FaucetMax) != len(want) {
+		return fmt.Errorf("expected one simulator limit for each of the %d installed assets, got %d", len(want), len(c.FaucetMax))
 	}
-	for _, m := range c.Markets {
-		if c.FaucetMax[m.BaseAssetID] != m.BaseFloat {
-			return fmt.Errorf("wrong simulator limit for %s base asset", m.Symbol)
+	for id, limit := range want {
+		if c.FaucetMax[id] != limit {
+			return fmt.Errorf("the simulator limit of asset %d must be %s", id, limit)
 		}
 	}
 	return nil
 }
 
-// verifyCatalog checks the complete gateway snapshot. The first supported
-// profile has one USD quote and a one-unit lot at eight decimal places.
-// Custom sizing rules would also require changes to the agent strategies.
+// verifyCatalog checks the complete gateway snapshot: every field that
+// GET /api/v2/markets reports must equal the simulator's table.
 func (c *Config) verifyCatalog(got oms.MarketCatalog) error {
-	if len(got.Markets) != len(c.Markets) || len(got.Assets) != len(c.Markets)+1 {
+	if len(got.Markets) != len(c.Markets) || len(got.Assets) != len(c.assetFloats()) {
 		return errors.New("gateway market or asset count differs from the installed catalog")
 	}
 	assets := map[oms.ID]string{}
@@ -93,17 +116,17 @@ func (c *Config) verifyCatalog(got oms.MarketCatalog) error {
 	}
 	for _, m := range c.Markets {
 		r, ok := markets[oms.ID(m.ID)]
-		base := strings.TrimSuffix(m.Symbol, "-USD")
+		base, quote := m.Codes()
 		switch {
 		case !ok || r.Symbol != m.Symbol:
 			return fmt.Errorf("gateway market %d does not match %s", m.ID, m.Symbol)
 		case r.BaseAssetID == nil || *r.BaseAssetID != oms.ID(m.BaseAssetID) || r.BaseAsset != base || assets[*r.BaseAssetID] != base,
-			r.QuoteAssetID == nil || *r.QuoteAssetID != oms.ID(c.USDAssetID) || r.QuoteAsset != "USD" || assets[*r.QuoteAssetID] != "USD":
+			r.QuoteAssetID == nil || *r.QuoteAssetID != oms.ID(m.QuoteAssetID) || r.QuoteAsset != quote || assets[*r.QuoteAssetID] != quote:
 			return fmt.Errorf("%s asset bindings differ from the installed catalog", m.Symbol)
-		case r.TickSize != m.Tick || r.LotSize != 1 || r.MinPrice != m.BandLo || r.MaxPrice != m.BandHi:
+		case r.TickSize != m.Tick || r.LotSize != m.Lot || r.MinPrice != m.BandLo || r.MaxPrice != m.BandHi:
 			return fmt.Errorf("%s has unsupported tick, lot or price bounds", m.Symbol)
-		case r.MinQuantity != 1 || r.MaxQuantity != oms.MustMoney("1000000") ||
-			r.MinNotional == nil || *r.MinNotional != 0 || r.MaxNotional != math.MaxInt64:
+		case r.MinQuantity != m.Lot || r.MaxQuantity != m.MaxQuantity ||
+			r.MinNotional == nil || *r.MinNotional != 0 || r.MaxNotional != maxNotional:
 			return fmt.Errorf("%s has unsupported quantity or notional bounds", m.Symbol)
 		}
 	}
