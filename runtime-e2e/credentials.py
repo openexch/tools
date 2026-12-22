@@ -49,6 +49,8 @@ PROJECTION_PRINCIPALS = [('pj0', 'ae', 'GATEWAY', 57), ('pj1', 'ae', 'GATEWAY', 
 MARKETDATA_PRINCIPALS = [('md0', 'me', 'GATEWAY', 131)]
 # The principals whose GATEWAY key may read the ME journal archive (SETTLEMENT_JOURNAL_READER_KEY_IDS), when minted
 JOURNAL_READERS = ('probe-journal', 'bridge0', 'bridge1', 'md0')
+# Which of them are the settlement bridges (SETTLEMENT_JOURNAL_BRIDGE_KEY_IDS)
+JOURNAL_BRIDGES = ('bridge0', 'bridge1')
 # A user API key of the gateway's api-key auth mode (GATEWAY_API_KEYS_FILE, one ``key:userId`` per line): 32 random
 # bytes as 64 hex characters (the gateway's floor is 16 characters)
 API_KEY_BYTES = 32
@@ -86,8 +88,15 @@ class KeyRing:
 
     def journal_reader_key_ids(self):
         """SETTLEMENT_JOURNAL_READER_KEY_IDS: the ME GATEWAY key ids of the minted JOURNAL_READERS, comma-joined, sorted."""
-        ids = sorted(self.keys[(p, 'me')][0] for p in JOURNAL_READERS if (p, 'me') in self.keys)
-        if any(self.keys[(p, 'me')][1] != 'GATEWAY' for p in JOURNAL_READERS if (p, 'me') in self.keys):
+        return self._journal_key_ids(JOURNAL_READERS)
+
+    def journal_bridge_key_ids(self):
+        """SETTLEMENT_JOURNAL_BRIDGE_KEY_IDS: the ids of journal_reader_key_ids() that the settlement bridges present."""
+        return self._journal_key_ids(JOURNAL_BRIDGES)
+
+    def _journal_key_ids(self, principals):
+        ids = sorted(self.keys[(p, 'me')][0] for p in principals if (p, 'me') in self.keys)
+        if any(self.keys[(p, 'me')][1] != 'GATEWAY' for p in principals if (p, 'me') in self.keys):
             raise ValueError('a journal reader key must be of class GATEWAY')
         return ','.join(str(i) for i in ids)
 

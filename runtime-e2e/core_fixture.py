@@ -903,7 +903,8 @@ except Exception as e:print(json.dumps({'status':0,'error':str(e)}))
             me = self.m['credentials']['me']
             env.update(METRICS_PORT=str(core_contracts.engine_http_port(self.m['ports'], f'me{index}')), SETTLEMENT_JOURNAL_ENABLED='true',
                        SETTLEMENT_JOURNAL_DIR='/data/journal', SETTLEMENT_JOURNAL_ARCHIVE_BIND=self.m['nodes'][f'me{index}'],
-                       SETTLEMENT_JOURNAL_READER_KEY_IDS=self.keys.journal_reader_key_ids())
+                       SETTLEMENT_JOURNAL_READER_KEY_IDS=self.keys.journal_reader_key_ids(),
+                       SETTLEMENT_JOURNAL_BRIDGE_KEY_IDS=self.keys.journal_bridge_key_ids())
             env[me['keys_env']] = self.keys.table('me')
             # the member's own REPLICA key: presented to its peers' member archives (replication, log-start reads)
             env[me['credential_env']] = self.keys.credential(f'me{index}', 'me')
