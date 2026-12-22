@@ -104,6 +104,8 @@ HISTORY_READER_GROUP = 'oe_history_reader'
 # The money database's read group of the balance movements view (core-projector V002 grants SELECT on the view to it and
 # creates it only when the migrating role may create roles; like the console, the fixture creates it first, NOLOGIN)
 MONEY_READER_GROUP = 'oe_money_reader'
+# The money check's read role (the core projector's V006 grants to it)
+MONEY_CHECK_READER_GROUP = 'oe_money_check_reader'
 # The group that holds EXECUTE on the schemas' own age deletes (the core projector's money_history_prune_v2); the
 # retention role is its member. A schema file grants to it and cannot create it (its login has no CREATEROLE)
 HISTORY_PRUNER_GROUP = 'oe_history_pruner'
@@ -180,8 +182,10 @@ _PROJECTION_TABLES = ('oe_orders', 'oe_fills', 'oe_order_events', 'oe_projection
 _PROJECTION_VIEWS = ('gateway_order_history_v1', 'gateway_fills_v1', 'gateway_order_trail_v1', 'gateway_history_heartbeat_v1')
 TABLE_OWNERS = {
     'r01_money': {'tables': {t: MONEY_PROJECTOR_LOGIN for t in ('money_journal', 'money_journal_leg', 'money_market_asset',
-                                                                'money_journal_pruned', 'money_journal_pruned_totals', 'money_catalog')},
-                  'optional': ['money_journal_pruned', 'money_journal_pruned_totals', 'money_catalog'],
+                                                                'money_journal_pruned', 'money_journal_pruned_totals', 'money_catalog',
+                                                                'core_money_schema_migrations')},
+                  'optional': ['money_journal_pruned', 'money_journal_pruned_totals', 'money_catalog',
+                               'core_money_schema_migrations'],
                   'views': {v: MONEY_PROJECTOR_LOGIN for v in ('money_journal_leg_asset', 'gateway_balance_movements_v2')},
                   'view_readers': {'money_journal_leg_asset': [], 'gateway_balance_movements_v2': [MONEY_READER_GROUP]},
                   'retention': True, 'retention_tables': ['money_journal', 'money_journal_leg']},
@@ -301,10 +305,40 @@ LIB_KEYS = {'path', 'sha256', 'exec'}
 # Pinned single-file helper programs, checked like core_probe / journal_probe (path + source_path hashes).
 PINNED_PROGRAMS = ['core_probe', 'journal_probe']
 OPTIONAL_PROGRAMS = ['t1_me_driver', 't1_core_driver']
+# The settings an engine process has no default for, at the engines' deploy values (match and core
+# deploy/env/cluster.env.example): an unset one refuses the start with exit 78.
+PROCESS_SETTINGS = {'ENGINE_SHUTDOWN_TIMEOUT_MS': '4000', 'ENGINE_FATAL_EXIT_GRACE_MS': '5000',
+                    'TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS': '30000'}
+# every process that launches an archive: the members and the replica
+ARCHIVE_SETTINGS = {'ARCHIVE_FILE_SYNC_LEVEL': '0', 'ARCHIVE_HOST_RESTART_VERIFY': 'recent',
+                    'ARCHIVE_HOST_RESTART_MIN_SEGMENTS': '2', 'ARCHIVE_EVIDENCE_MAX_BYTES': '268435456'}
+# the core's embedded driver: its members and the replica, in either driver mode
+CORE_DRIVER_SETTINGS = {'TRANSPORT_DRIVER_CLIENT_LIVENESS_MS': '5000', 'TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS': '10000'}
+MEMBER_SETTINGS = {
+    **PROCESS_SETTINGS, **ARCHIVE_SETTINGS,
+    'ENGINE_QUORUM_WAIT_MS': '120000', 'ENGINE_REJOIN_WAIT_MS': '60000', 'ENGINE_REJOIN_PEER_WINDOW_MS': '10000',
+    'ENGINE_LEADER_ELECT_WAIT_MS': '300000', 'ENGINE_REJOIN_PROBE_TERM_LENGTH': '65536',
+    'ENGINE_REJOIN_PROBE_STREAM_ID': '4306', 'ENGINE_CATCHUP_REFUSALS': '3', 'ENGINE_CATCHUP_REFUSAL_WAIT_MS': '30000',
+    'RETENTION_FLOOR': 'apply', 'RETENTION_MEMBER_WAIT_MS': '1800000', 'RETENTION_MEMBER_WAIT_BYTES': '2147483648',
+    'RETENTION_PROBE_TIMEOUT_MS': '5000', 'RETENTION_RECHECK_MAX_MS': '60000', 'RETENTION_OFFBOX': 'off',
+    'RETENTION_OFFBOX_ALARM_BYTES': '2147483648', 'RETENTION_OFFBOX_STALE_MS': '3600000',
+    'JOURNAL_RETENTION_POLL_MS': '60000', 'JOURNAL_RETENTION_PASS_TIMEOUT_MS': '10000',
+    'JOURNAL_RETENTION_ALARM_BYTES': '2147483648', 'JOURNAL_RETENTION_STALE_MS': '3600000'}
+CORE_MEMBER_SETTINGS = {**MEMBER_SETTINGS, **CORE_DRIVER_SETTINGS, 'CORE_ROLE': 'member',
+                        'JOURNAL_RETENTION_MONEY': 'off', 'JOURNAL_RETENTION_ORDER': 'off',
+                        'JOURNAL_RETENTION_REQUIRED_READERS_MONEY': 'money-projector',
+                        'JOURNAL_RETENTION_REQUIRED_READERS_ORDER': 'oe-projector'}
+MATCH_MEMBER_SETTINGS = {**MEMBER_SETTINGS, 'JOURNAL_RETENTION_SETTLEMENT': 'off',
+                         'JOURNAL_RETENTION_REQUIRED_READERS_SETTLEMENT': 'ct-bridge,oe-marketdata'}
+REPLICA_SETTINGS = {**PROCESS_SETTINGS, **ARCHIVE_SETTINGS, **CORE_DRIVER_SETTINGS}
+REQUIRED_SETTINGS = {**CORE_MEMBER_SETTINGS, **MATCH_MEMBER_SETTINGS}
+# The control request stream of the core members' archives (Aeron's default; the core sets no other)
+CORE_ARCHIVE_CONTROL_STREAM_ID = 10
+
 # Names the fixture itself sets (core_fixture: ENGINE_COMMON, engine_env, projector, slot_env, probe_env).
-PROCESS_ENV = {
+PROCESS_ENV = set(REQUIRED_SETTINGS) | {
     'CLUSTER_PORT_STRIDE', 'BASE_DIR', 'TRANSPORT_DRIVER_MODE', 'TRANSPORT_IDLE_MODE', 'TRANSPORT_TERM_LENGTH',
-    'TRANSPORT_LOG_TERM_LENGTH', 'TRANSPORT_SNAPSHOT_TERM_LENGTH', 'MATCH_ENGINE_BOOK_CAPACITY', 'SNAPSHOT_LOG_BYTES',
+    'TRANSPORT_LOG_TERM_LENGTH', 'TRANSPORT_SNAPSHOT_TERM_LENGTH', 'SNAPSHOT_LOG_BYTES',
     'SNAPSHOT_INTERVAL_MINUTES', 'CLUSTER_NODE', 'CLUSTER_ADDRESSES', 'CLUSTER_PORT_BASE', 'METRICS_PORT',
     # cluster-kit 0.1.43: the cluster time unit, required on every member and the replica, exactly us
     'CLUSTER_TIME_UNIT',
@@ -314,8 +348,11 @@ PROCESS_ENV = {
     # which of those are the settlement bridges'
     'SETTLEMENT_JOURNAL_BRIDGE_KEY_IDS',
     'CORE_AUTH_KEYS', 'CORE_AUTH_CREDENTIAL',
+    # the core archives' journal readers: GATEWAY key ids of CORE_AUTH_KEYS
+    'CORE_ARCHIVE_READER_KEY_IDS',
     'PROJECTOR_POSTGRES_URL', 'PROJECTOR_POSTGRES_USER', 'PROJECTOR_POSTGRES_PASSWORD', 'PROJECTOR_CORE_JOURNAL_ARCHIVES',
     'PROJECTOR_LOCAL_HOST', 'PROJECTOR_METRICS_PORT', 'PROJECTOR_CORE_GENESIS_ID',
+    'PROJECTOR_CORE_ARCHIVE_CONTROL_STREAM_ID',
     # Assets c68d163 ProjectorDriver (PROJECTOR_DRIVER_MODE embedded|external, strict; external reads AERON_DIR)
     'PROJECTOR_DRIVER_MODE',
     # ct-forwarder strict env (FC:156-265). ME_AUTH_CREDENTIAL is NOT here: a manifest's credentials.me names reach
@@ -1331,14 +1368,15 @@ def validate_core_manifest(manifest, manifest_path, cpu_count=None, profiles=jou
 
 def assert_production_timeouts(environment, allowed=PROCESS_ENV, exempt_values=None):
     """Fixture-side guard: a process receives only allowlisted names, and no value carries a timeout. A timeout name
-    passes only at its exact exempt value (DRIVER_TIMEOUT_EXEMPT, or the map a caller names)."""
+    passes only at its exact exempt value (DRIVER_TIMEOUT_EXEMPT, or the map a caller names) or at the engines' own
+    deploy value of a setting they require (REQUIRED_SETTINGS)."""
     exempt_values = DRIVER_TIMEOUT_EXEMPT if exempt_values is None else exempt_values
     for key, value in environment.items():
         if key in RETIRED_ENV:
             raise Violation('refusing a retired environment name: ' + retired_env_refusal(key))
         if key not in allowed:
             raise Violation('environment names are an allowlist; refusing ' + key)
-        exempt = key in exempt_values and type(value) is str and value == exempt_values[key]
+        exempt = type(value) is str and value in (exempt_values.get(key), REQUIRED_SETTINGS.get(key))
         if (TIMEOUT_WORDS.search(key) and not exempt) or JVM_TIMEOUT.search(str(value)):
             raise Violation('refusing to pass a timeout setting to a fixture process: ' + key)
 

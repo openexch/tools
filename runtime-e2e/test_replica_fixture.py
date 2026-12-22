@@ -125,7 +125,7 @@ class ReplicaCredentialTest(unittest.TestCase):
         self.assertIn('REPLICA', {e.split(':')[1] for e in ring.table('ae').split(';')})
         self.assertEqual(ring.evidence()['reserved'], {})
         plain = KeyRing()
-        self.assertNotIn('REPLICA', {e.split(':')[1] for e in plain.table('ae').split(';')})
+        self.assertNotIn('41', {e.split(':')[0] for e in plain.table('ae').split(';')})
         self.assertIn('shadow0', plain.evidence()['reserved'])
         with self.assertRaises(KeyError):
             plain.credential('shadow0', 'ae')
@@ -172,7 +172,7 @@ class ReplicaFixtureTest(unittest.TestCase):
         self.assertEqual(env['CLUSTER_ADDRESSES'], ','.join(nodes[f'ae{i}'] for i in range(3)))
         self.assertNotIn('TRANSPORT_LOG_RCV_WINDOW', env)
         self.assertEqual(env['TRANSPORT_DRIVER_MODE'], 'embedded')
-        self.assertNotIn('AERON_DIR', env)
+        self.assertEqual(env['AERON_DIR'], '/dev/shm/aeron')
         core_contracts.assert_production_timeouts(env, f.allowed_env())
 
     def test_the_external_replica_runs_on_the_staged_aeronmd(self):
@@ -215,8 +215,8 @@ class ReplicaFixtureTest(unittest.TestCase):
                                      'any-verified' if kind in ('shadow-anyverified', 'shadow-anyverified-ext',
                                                                 'shadow-detectoronly') else None)
                     self.assertEqual(env['ARCHIVE_SEGMENT_LENGTH'], '1m')
-                    # the rejoin wait only when a peer-loss drill recorded it (replica_drills.rejoin_wait_env)
-                    self.assertNotIn('ENGINE_REJOIN_WAIT_MS', env)
+                    # another rejoin wait only when a peer-loss drill recorded it (replica_drills.rejoin_wait_env)
+                    self.assertEqual(env['ENGINE_REJOIN_WAIT_MS'], '60000')
                     core_contracts.assert_production_timeouts(env, f.allowed_env(), f.timeout_exempt())
                 me = f.engine_env('me', 0)
                 for key in ('SNAPSHOT_MODE', 'SHADOW_PULL_SOURCES', 'SHADOW_ANCHOR_RULE'):
@@ -224,7 +224,7 @@ class ReplicaFixtureTest(unittest.TestCase):
         f = bare_fixture(dict(test_core_fixture.manifest(self.dir), manifest_kind='full'), KeyRing())
         env = f.engine_env('ae', 0)
         self.assertNotIn('SNAPSHOT_MODE', env)
-        self.assertNotIn('ENGINE_REJOIN_WAIT_MS', env)     # the full control keeps the kit default
+        self.assertEqual(env['ENGINE_REJOIN_WAIT_MS'], '60000')     # the full control keeps the deploy value
         self.assertEqual(env['SNAPSHOT_INTERVAL_MINUTES'], '1')
         self.assertEqual(env['ARCHIVE_SEGMENT_LENGTH'], '1m')
         # the older kinds keep the core's default segment length (measured on it)
@@ -239,7 +239,7 @@ class ReplicaFixtureTest(unittest.TestCase):
                 core_contracts.member_rejoin_wait_ms({'REPLICA_MEMBER_REJOIN_WAIT_MS': bad})
         f = bare_fixture(replica_manifest(self.dir, 'shadow'))
         f.member_rejoin_wait_env = {'ENGINE_REJOIN_WAIT_MS': '330000'}
-        self.assertNotIn('ENGINE_REJOIN_WAIT_MS', f.engine_env('me', 0))   # the ME members are not in these quorum losses
+        self.assertEqual(f.engine_env('me', 0)['ENGINE_REJOIN_WAIT_MS'], '60000')   # the ME members are not in these quorum losses
         env = f.engine_env('ae', 1)
         self.assertEqual(env['ENGINE_REJOIN_WAIT_MS'], '330000')
         core_contracts.assert_production_timeouts(env, f.allowed_env(), f.timeout_exempt())
