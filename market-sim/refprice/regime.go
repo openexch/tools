@@ -7,16 +7,16 @@ import (
 	"time"
 )
 
-// regime is the per-market trend state machine that gives the demo visible
-// price action: real crypto at minute scale is nearly flat, so calm periods
-// alternate with randomized pump/dump events whose drift rides ON TOP of
-// the fallback source's returns. The live price is never bent by a regime. All drift still passes the router's guards
-// (per-tick cap + rolling-60s cap under the exchange circuit breaker).
+// regime is the trend state machine of one walk: calm periods alternate with
+// randomized pump/dump events whose drift rides ON TOP of the fallback
+// source's returns, so the demo has moves to look at. An event is as large as
+// an ordinary market move, not a crash. The live price is never bent by a
+// regime.
 type regime struct {
 	state      regimeState
-	drift      float64 // log-return per second while in PUMP/DUMP
-	until      time.Time
-	anchorHome float64 // log of the price the fallback started from: distance biases event direction
+	drift      float64       // log-return per second while in PUMP/DUMP
+	left       time.Duration // until the state changes
+	anchorHome float64       // log of the price the fallback started from: distance biases event direction
 }
 
 type regimeState int
@@ -37,62 +37,62 @@ func (s regimeState) String() string {
 	return "calm"
 }
 
-// Tuning: calm 1-4 min between events; events run 30-120s at 0.02-0.07%/s
-// drift, so a typical move is 1-4% (the rolling-60s cap of 3% still binds
-// the worst case, staying clear of the server's 5%/60s breaker).
+// Tuning: an event moves the price by 0.1 to 0.5 percent in all, over 30 to
+// 120 seconds, and comes about four times in half an hour.
 const (
-	calmMinSec  = 60
-	calmMaxSec  = 240
+	calmMinSec  = 180
+	calmMaxSec  = 600
 	eventMinSec = 30
 	eventMaxSec = 120
-	driftMin    = 0.0002
-	driftMax    = 0.0007
+	eventMin    = 0.001
+	eventMax    = 0.005
+	// homeBias is how strongly the distance from home (log-return) turns the
+	// next event back: at 1% away, 85 of 100 events go home.
+	homeBias    = 40
+	homeBiasMax = 0.35
 )
 
 func newRegime(home float64) *regime {
 	return &regime{
 		state:      regimeCalm,
-		until:      time.Now().Add(jitterSec(20, calmMaxSec)), // first event comes sooner
+		left:       jitterSec(20, calmMaxSec), // first event comes sooner
 		anchorHome: math.Log(home),
 	}
 }
 
-// step advances the state machine and returns the current drift (log-return
-// per second). anchor is the market's current reference price.
-func (r *regime) step(symbol string, anchor float64) float64 {
-	now := time.Now()
-	if now.Before(r.until) {
-		if r.state == regimeCalm {
-			return 0
-		}
-		return r.drift
+// step advances the state machine by dt and returns the event's log-return
+// over it (0 when calm). anchor is the walk's current reference price.
+func (r *regime) step(walk string, anchor float64, dt time.Duration) float64 {
+	if r.left <= 0 {
+		r.next(walk, anchor)
 	}
+	if r.left < dt {
+		dt = r.left // an event ends exactly at its size
+	}
+	r.left -= dt
+	return r.drift * dt.Seconds()
+}
 
-	// Transition. From an event, always cool down; from calm, start an event.
+// next starts the following state: calm after an event, an event after calm.
+func (r *regime) next(walk string, anchor float64) {
 	if r.state != regimeCalm {
-		ended := r.state
-		r.state = regimeCalm
-		r.drift = 0
-		r.until = now.Add(jitterSec(calmMinSec, calmMaxSec))
-		log.Printf("[regime %s] %s over, calm until %s", symbol, ended, r.until.Format("15:04:05"))
-		return 0
+		log.Printf("[regime %s] %s over", walk, r.state)
+		r.state, r.drift = regimeCalm, 0
+		r.left = jitterSec(calmMinSec, calmMaxSec)
+		return
 	}
-
-	// Direction: biased back toward home so the price wanders instead of
-	// pinning at the band margin (far above home -> dumps more likely).
+	// Biased back toward home so the price wanders instead of running away
+	// (far above home -> dumps more likely).
 	excursion := math.Log(anchor) - r.anchorHome // + = above home
-	pBuy := 0.5 - clampF(excursion*4, -0.35, 0.35)
-	if rand.Float64() < pBuy {
-		r.state = regimePump
-		r.drift = driftMin + rand.Float64()*(driftMax-driftMin)
-	} else {
-		r.state = regimeDump
-		r.drift = -(driftMin + rand.Float64()*(driftMax-driftMin))
+	pBuy := 0.5 - clampF(excursion*homeBias, -homeBiasMax, homeBiasMax)
+	size := eventMin + rand.Float64()*(eventMax-eventMin)
+	r.state = regimePump
+	if rand.Float64() >= pBuy {
+		r.state, size = regimeDump, -size
 	}
-	r.until = now.Add(jitterSec(eventMinSec, eventMaxSec))
-	log.Printf("[regime %s] %s begins: drift %+.4f%%/s until %s (excursion %+.2f%%)",
-		symbol, r.state, r.drift*100, r.until.Format("15:04:05"), excursion*100)
-	return r.drift
+	r.left = jitterSec(eventMinSec, eventMaxSec)
+	r.drift = math.Log1p(size) / r.left.Seconds()
+	log.Printf("[regime %s] %s begins: %+.2f%% over %s (excursion %+.2f%%)", walk, r.state, size*100, r.left, excursion*100)
 }
 
 func jitterSec(lo, hi int) time.Duration {

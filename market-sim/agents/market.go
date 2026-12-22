@@ -37,11 +37,29 @@ type MarketParams struct {
 // Env bundles the shared dependencies an agent steps against.
 type Env struct {
 	Client   *oms.Client
-	Router   *refprice.Router
-	Feed     *feed.Client
+	Router   Prices
+	Feed     Books
 	Governor *Governor
 	Stats    *Stats
 	Health   *MarketHealth
+	Now      func() time.Time // the agents' clock; nil = time.Now
+}
+
+// Prices is where the agents read a market's reference price (refprice.Router).
+type Prices interface {
+	Snapshot(symbol string) (refprice.MarketState, bool)
+}
+
+// Books is where the agents read the exchange's book (feed.Client).
+type Books interface {
+	View(marketID int) feed.BookView
+}
+
+func (e Env) now() time.Time {
+	if e.Now != nil {
+		return e.Now()
+	}
+	return time.Now()
 }
 
 // MarketHealth is per-market shared backoff state. When the core answers

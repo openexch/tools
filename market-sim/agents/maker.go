@@ -36,12 +36,13 @@ type Maker struct {
 	nextAt    time.Time
 	nextRecAt time.Time // next reconcile
 	holdOff   time.Time // placement backoff (e.g. after OPEN_ORDER_LIMIT)
-	invDelta  float64   // base-asset inventory minus float target (from reconcile)
+	sellFirst bool
+	invDelta  float64 // base-asset inventory minus float target (from reconcile)
 }
 
 type makerOrder struct {
 	side     string
-	price    oms.Money
+	center   oms.Money // the quote center it was placed around
 	placedAt time.Time
 	ttl      time.Duration
 }
@@ -54,7 +55,7 @@ func NewMaker(bot int64, p MarketParams, env Env) *Maker {
 		InvSkewStepsMax: 6, RebalanceFrac: 0.3,
 		orders: map[string]*makerOrder{},
 		// Stagger first reconciles across the population.
-		nextRecAt: time.Now().Add(time.Duration(rand.Int63n(int64(30 * time.Second)))),
+		nextRecAt: env.now().Add(time.Duration(rand.Int63n(int64(30 * time.Second)))),
 	}
 }
 
@@ -96,19 +97,19 @@ func (m *Maker) Step(ctx context.Context) {
 	skew += m.inventorySkewSteps()
 	center, step := m.Params.quoteCenter(state.Anchor)
 	center = m.Params.offsetSteps(center, skew, step)
-	now := time.Now()
+	now := m.Env.now()
 
 	// 1. Cancel quotes that aged out or drifted from the current center.
 	drift := oms.Money(m.RefreshDrift) * step
 	for id, o := range m.orders {
 		expired := now.Sub(o.placedAt) > o.ttl
-		drifted := o.price > center+drift || o.price < center-drift
+		drifted := o.center > center+drift || o.center < center-drift
 		if !expired && !drifted {
 			continue
 		}
-		if !m.Env.Governor.Allow(m.Bot) {
+		if !m.Env.Governor.Allow(m.Bot, m.Params.ID, quoteUse(o.side)) {
 			m.Env.Stats.Throttled.Add(1)
-			return
+			continue // the other side has its own share
 		}
 		if err := m.Env.Client.CancelOrder(ctx, m.Bot, id); err != nil && !isGone(err) {
 			m.Env.Stats.Errors.Add(1)
@@ -129,11 +130,15 @@ func (m *Maker) Step(ctx context.Context) {
 	for _, o := range m.orders {
 		counts[o.side]++
 	}
-	for _, side := range []string{"BUY", "SELL"} {
-		for counts[side] < m.Levels {
-			if !m.place(ctx, side, center, step) {
-				return
-			}
+	// Both sides get their turn first equally often, and a refusal on one
+	// side does not end the other.
+	m.sellFirst = !m.sellFirst
+	sides := []string{"BUY", "SELL"}
+	if m.sellFirst {
+		sides = []string{"SELL", "BUY"}
+	}
+	for _, side := range sides {
+		for counts[side] < m.Levels && m.place(ctx, side, center, step) {
 			counts[side]++
 		}
 	}
@@ -157,7 +162,7 @@ func (m *Maker) inventorySkewSteps() int {
 }
 
 func (m *Maker) place(ctx context.Context, side string, center, step oms.Money) bool {
-	if !m.Env.Governor.Allow(m.Bot) {
+	if !m.Env.Governor.Allow(m.Bot, m.Params.ID, quoteUse(side)) {
 		m.Env.Stats.Throttled.Add(1)
 		return false
 	}
@@ -190,8 +195,8 @@ func (m *Maker) place(ctx context.Context, side string, center, step oms.Money) 
 		if resp.RejectReason == "OPEN_ORDER_LIMIT" {
 			// Phantom or real, the fix is the same: reconcile against the
 			// server NOW and stop placing briefly (oms#65 background).
-			m.nextRecAt = time.Now()
-			m.holdOff = time.Now().Add(10 * time.Second)
+			m.nextRecAt = m.Env.now()
+			m.holdOff = m.Env.now().Add(10 * time.Second)
 		}
 		return false
 	}
@@ -200,13 +205,13 @@ func (m *Maker) place(ctx context.Context, side string, center, step oms.Money) 
 	if ttl < 3*time.Second {
 		ttl = 3 * time.Second
 	}
-	m.orders[resp.OrderID] = &makerOrder{side: side, price: price, placedAt: time.Now(), ttl: ttl}
+	m.orders[resp.OrderID] = &makerOrder{side: side, center: center, placedAt: m.Env.now(), ttl: ttl}
 	return true
 }
 
 func (m *Maker) reschedule() {
 	// Jittered ~1.5-3.5s between reconcile passes per maker.
-	m.nextAt = time.Now().Add(1500*time.Millisecond + time.Duration(rand.Int63n(2000))*time.Millisecond)
+	m.nextAt = m.Env.now().Add(1500*time.Millisecond + time.Duration(rand.Int63n(2000))*time.Millisecond)
 }
 
 // ReconcileDue reports whether this maker's periodic server-truth sync is due.
@@ -221,7 +226,7 @@ func (m *Maker) ReconcileDue(now time.Time) bool { return now.After(m.nextRecAt)
 // order. Runs on the scheduler goroutine (same as Step).
 func (m *Maker) Reconcile(ctx context.Context) {
 	defer func() {
-		m.nextRecAt = time.Now().Add(25*time.Second + time.Duration(rand.Int63n(int64(10*time.Second))))
+		m.nextRecAt = m.Env.now().Add(25*time.Second + time.Duration(rand.Int63n(int64(10*time.Second))))
 	}()
 
 	active, err := m.Env.Client.ActiveOrders(ctx, m.Bot)
@@ -274,16 +279,16 @@ func (m *Maker) rebalance(ctx context.Context) {
 	if m.Env.paused(m.Params.Symbol) {
 		return
 	}
-	if !m.Env.Governor.Allow(m.Bot) {
-		m.Env.Stats.Throttled.Add(1)
-		return
-	}
 	book := m.Env.Feed.View(m.Params.ID)
 	side, ref := "SELL", book.BestBid
 	if m.invDelta < 0 {
 		side, ref = "BUY", book.BestAsk
 	}
 	if ref <= 0 {
+		return
+	}
+	if !m.Env.Governor.Allow(m.Bot, m.Params.ID, Flow) {
+		m.Env.Stats.Throttled.Add(1)
 		return
 	}
 	slip := 2

@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"math/rand"
+	"sort"
 	"time"
 
 	"github.com/openexch/tools/market-sim/dist"
@@ -38,6 +39,11 @@ type depthOrder struct {
 	placedAt time.Time
 	ttl      time.Duration
 }
+
+// depthSpare is how many rungs the ladder may be short of its target before
+// crossed rungs are left alone, and how many it may be over it while the price
+// moves. A visible side is 20 levels.
+const depthSpare = 10
 
 func NewDepth(bot int64, side string, p MarketParams, env Env) *Depth {
 	return &Depth{
@@ -75,13 +81,13 @@ func (d *Depth) OnOrderEvent(o oms.OrderResponse) {
 func (d *Depth) Step(ctx context.Context) {
 	state, ok := d.Env.Router.Snapshot(d.Params.Symbol)
 	if !ok {
-		d.nextAt = time.Now().Add(time.Second)
+		d.nextAt = d.Env.now().Add(time.Second)
 		return
 	}
 	// One rung per quote step at the current reference price: 35 rungs span
 	// about 0.5% of price on every market.
 	center, step := d.Params.quoteCenter(state.Anchor)
-	now := time.Now()
+	now := d.Env.now()
 
 	// Safety net for dropped WS events: if OUR side of the visible book is
 	// thin while the local ladder claims to be full, some entries are
@@ -107,30 +113,56 @@ func (d *Depth) Step(ctx context.Context) {
 	minOff := 4
 	maxOff := minOff + d.Levels - 1
 
-	// 1. Trim rungs that expired or slid outside the window: but ONLY
-	// while the ladder is full. A deep rung left behind by a pump is still
-	// one of the top-20 visible levels; removing it before its replacement
-	// exists is exactly how the visible book thins out mid-move.
-	if len(d.orders) >= d.Levels {
-		for id, o := range d.orders {
-			off := d.stepsFrom(center, o.price, step)
-			stale := now.Sub(o.placedAt) > o.ttl
-			outside := off < minOff-1 || off > maxOff+3
-			if !stale && !outside || cancelBudget == 0 {
-				continue
-			}
-			if !d.Env.Governor.Allow(d.Bot) {
-				d.Env.Stats.Throttled.Add(1)
-				break
-			}
-			cancelBudget--
-			if err := d.Env.Client.CancelOrder(ctx, d.Bot, id); err != nil && !isGone(err) {
-				d.Env.Stats.Errors.Add(1)
-				continue
-			}
-			d.Env.Stats.Cancelled.Add(1)
-			delete(d.orders, id)
+	// 1. Trim. A cancel and the quote that replaces it both cost budget, so a
+	// moving price is followed by placing first and tidying up later:
+	//   - Rungs the price has crossed are priced wrong and quotes of the other
+	//     side would only trade against them: they go first, but not while the
+	//     rest of the ladder is thin (then the budget goes to new rungs).
+	//   - Expired rungs and rungs behind the window go, farthest first, once
+	//     the window is complete or depthSpare rungs have piled up. A deep rung
+	//     left behind by a move is still one of the top-20 visible levels.
+	type rung struct {
+		id  string
+		off int
+	}
+	var trim, spare []rung
+	inWindow := map[int]bool{}
+	for id, o := range d.orders {
+		off := d.stepsFrom(center, o.price, step)
+		switch {
+		case off < minOff-1:
+			trim = append(trim, rung{id, off})
+		case off > maxOff+3 || now.Sub(o.placedAt) > o.ttl:
+			spare = append(spare, rung{id, off})
 		}
+		if off >= minOff && off <= maxOff {
+			inWindow[off] = true
+		}
+	}
+	sort.Slice(trim, func(i, j int) bool { return trim[i].off < trim[j].off })
+	sort.Slice(spare, func(i, j int) bool { return spare[i].off > spare[j].off })
+	useful := len(d.orders) - len(trim)
+	if useful < d.Levels-depthSpare {
+		trim = nil
+	}
+	if complete := len(inWindow) == d.Levels; useful >= d.Levels && complete || useful >= d.Levels+depthSpare {
+		trim = append(trim, spare...)
+	}
+	for _, r := range trim {
+		if cancelBudget == 0 {
+			break
+		}
+		if !d.Env.Governor.Allow(d.Bot, d.Params.ID, quoteUse(d.Side)) {
+			d.Env.Stats.Throttled.Add(1)
+			break
+		}
+		cancelBudget--
+		if err := d.Env.Client.CancelOrder(ctx, d.Bot, r.id); err != nil && !isGone(err) {
+			d.Env.Stats.Errors.Add(1)
+			continue
+		}
+		d.Env.Stats.Cancelled.Add(1)
+		delete(d.orders, r.id)
 	}
 
 	// 2. Fill empty rungs, nearest first.
@@ -159,11 +191,12 @@ func (d *Depth) Step(ctx context.Context) {
 		}
 	}
 
-	// Catch up quickly while rungs are missing; idle cadence otherwise.
+	// Catch up at every tick while rungs are missing, so the ladder gets the
+	// side's budget before the makers do; idle cadence otherwise.
 	if deficit > 0 {
-		d.nextAt = time.Now().Add(400 * time.Millisecond)
+		d.nextAt = now
 	} else {
-		d.nextAt = time.Now().Add(1200*time.Millisecond + time.Duration(rand.Int63n(1200))*time.Millisecond)
+		d.nextAt = d.Env.now().Add(1200*time.Millisecond + time.Duration(rand.Int63n(1200))*time.Millisecond)
 	}
 }
 
@@ -179,7 +212,7 @@ func (d *Depth) stepsFrom(center, price, step oms.Money) int {
 }
 
 func (d *Depth) place(ctx context.Context, center, step oms.Money, off int) bool {
-	if !d.Env.Governor.Allow(d.Bot) {
+	if !d.Env.Governor.Allow(d.Bot, d.Params.ID, quoteUse(d.Side)) {
 		d.Env.Stats.Throttled.Add(1)
 		return false
 	}
@@ -211,16 +244,18 @@ func (d *Depth) place(ctx context.Context, center, step oms.Money, off int) bool
 	if ttl < 30*time.Second {
 		ttl = 30 * time.Second
 	}
-	d.orders[resp.OrderID] = &depthOrder{side: d.Side, price: price, offset: off, placedAt: time.Now(), ttl: ttl}
+	d.orders[resp.OrderID] = &depthOrder{side: d.Side, price: price, offset: off, placedAt: d.Env.now(), ttl: ttl}
 	return true
 }
 
-// Reconcile drops local entries the server no longer has (fills/losses);
-// server orders the keeper does not track are left alone here.
-func (d *Depth) Reconcile(ctx context.Context) {
+// Reconcile drops local entries the server no longer has (fills/losses) and
+// cancels server orders on this market the keeper does not track (a lost
+// response or a previous run's rungs, which would stay in the book at an old
+// price for good). It is false when the budget ran out before it was done.
+func (d *Depth) Reconcile(ctx context.Context) bool {
 	active, err := d.Env.Client.ActiveOrders(ctx, d.Bot)
 	if err != nil {
-		return
+		return true
 	}
 	server := map[string]bool{}
 	for _, o := range active {
@@ -231,6 +266,19 @@ func (d *Depth) Reconcile(ctx context.Context) {
 			delete(d.orders, id)
 		}
 	}
+	for _, o := range active {
+		if _, known := d.orders[o.OrderID]; known || int(o.MarketID) != d.Params.ID {
+			continue
+		}
+		if !d.Env.Governor.Allow(d.Bot, d.Params.ID, quoteUse(d.Side)) {
+			d.Env.Stats.Throttled.Add(1)
+			return false
+		}
+		if err := d.Env.Client.CancelOrder(ctx, d.Bot, o.OrderID); err == nil || isGone(err) {
+			d.Env.Stats.Orphans.Add(1)
+		}
+	}
+	return true
 }
 
 // CancelAll clears the ladder (shutdown path).

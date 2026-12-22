@@ -43,14 +43,14 @@ func (t *Taker) Tick(ctx context.Context, dt time.Duration) {
 	if rand.Float64() >= rate*dt.Seconds() {
 		return
 	}
-	if !t.Env.Governor.Allow(t.Bot) {
+	if !t.Env.Governor.Allow(t.Bot, t.Params.ID, Flow) {
 		t.Env.Stats.Throttled.Add(1)
 		return
 	}
 
 	// Direction: live taker bias + the regime trend (pumps get bought,
 	// dumps get sold: volume confirms the move, like a real market).
-	pBuy := clamp01(0.5 + 0.3*state.TakerBias + 400*state.Drift)
+	pBuy := clamp01(0.5 + 0.3*state.TakerBias + 2000*state.Drift)
 	side := "SELL"
 	if rand.Float64() < pBuy {
 		side = "BUY"

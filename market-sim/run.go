@@ -84,6 +84,79 @@ const (
 	noisePerMarket  = 1
 )
 
+// newGovernor shares globalOps operations a second between the markets.
+//
+// The per-bot ceiling stays under the gateway per-principal budget (GATEWAY_PRINCIPAL_RATE);
+// the depth keepers need burst room to re-ladder through a price move.
+func newGovernor(cfg *Config, globalOps float64, now func() time.Time) *agents.Governor {
+	var markets []int
+	for _, m := range cfg.Markets {
+		markets = append(markets, m.ID)
+	}
+	return agents.NewGovernor(globalOps, markets, 8, 20, now)
+}
+
+// newPopulation builds the agents of market index i on env.
+func newPopulation(cfg *Config, i int, env agents.Env) *agents.Scheduler {
+	m := cfg.Markets[i]
+	params := agents.MarketParams{
+		ID: m.ID, Symbol: m.Symbol, Tick: m.Tick, Lot: m.Lot, MaxQuantity: m.MaxQuantity,
+		BandLo: m.BandLo, BandHi: m.BandHi,
+		MinQty: m.MinQty, MaxQty: m.MaxQty,
+		BaseFloat: m.BaseFloat.Float(), BaseAssetID: m.BaseAssetID,
+	}
+	s := &agents.Scheduler{Symbol: m.Symbol, Fills: make(chan oms.OrderResponse, 256)}
+	bots := cfg.Bots(i)
+	next := func(n int) []int64 {
+		if n > len(bots) {
+			n = len(bots)
+		}
+		out := bots[:n]
+		bots = bots[n:]
+		return out
+	}
+	for _, bot := range next(makersPerMarket) {
+		s.Makers = append(s.Makers, agents.NewMaker(bot, params, env))
+	}
+	for _, bot := range next(takersPerMarket) {
+		s.Takers = append(s.Takers, agents.NewTaker(bot, params, env))
+	}
+	for k, bot := range next(depthPerMarket) {
+		s.Depth = append(s.Depth, agents.NewDepth(bot, []string{"BUY", "SELL"}[k%2], params, env))
+	}
+	for _, bot := range next(noisePerMarket) {
+		s.Noise = append(s.Noise, agents.NewNoise(bot, params, env))
+	}
+	// The liquidity backstop: one privileged bot per market that wakes only
+	// when the book goes one-sided or crossed (e.g. after a regime dump) and
+	// otherwise stays dormant.
+	if cfg.StabilizerEnabled {
+		s.Stabilizer = agents.NewStabilizer(cfg.StabilizerBot(i), params, env)
+	}
+	return s
+}
+
+// fallbackWalks answers the random walks of the fallback price source and the
+// band of every market. Markets on the same base asset share one walk, so
+// BTC-USD and BTC-USDT never drift apart.
+func fallbackWalks(cfg *Config) ([]refprice.GBMMarket, []refprice.MarketBand) {
+	var walks []refprice.GBMMarket
+	var bands []refprice.MarketBand
+	seen := map[string]bool{}
+	for _, m := range cfg.Markets {
+		base, _ := m.Codes()
+		if !seen[base] {
+			seen[base] = true
+			walks = append(walks, refprice.GBMMarket{Symbol: base, VolPerSec: m.VolPerSec})
+		}
+		bands = append(bands, refprice.MarketBand{
+			Symbol: m.Symbol, Walk: base, AnchorStart: m.AnchorStart.Float(),
+			BandLo: m.BandLo.Float(), BandHi: m.BandHi.Float(), MarginPct: cfg.BandMarginPct,
+		})
+	}
+	return walks, bands
+}
+
 // HealthOpts carries the Phase 3 observability configuration.
 type HealthOpts struct {
 	Addr       string // health server listen address ("" = disabled)
@@ -233,24 +306,18 @@ func run(ctx context.Context, cfg *Config, client *oms.Client, source, binanceUR
 
 	// Reference price: the live Binance mid, GBM fallback, inside the band.
 	var binMkts []refprice.BinanceMarket
-	var gbmMkts []refprice.GBMMarket
-	var bands []refprice.MarketBand
 	var marketIDs []int
 	for _, m := range cfg.Markets {
 		if m.BinanceSym != "" {
 			binMkts = append(binMkts, refprice.BinanceMarket{Symbol: m.Symbol, BinanceSym: m.BinanceSym})
 		}
-		gbmMkts = append(gbmMkts, refprice.GBMMarket{Symbol: m.Symbol, VolPerSec: m.VolPerSec})
-		bands = append(bands, refprice.MarketBand{
-			Symbol: m.Symbol, AnchorStart: m.AnchorStart.Float(),
-			BandLo: m.BandLo.Float(), BandHi: m.BandHi.Float(), MarginPct: cfg.BandMarginPct,
-		})
 		marketIDs = append(marketIDs, m.ID)
 	}
 	var live refprice.Source
 	if len(binMkts) > 0 && source != "gbm" {
 		live = refprice.NewBinanceSource(binanceURL, binMkts)
 	}
+	gbmMkts, bands := fallbackWalks(cfg)
 	router := refprice.NewRouter(live, refprice.NewGBMSource(gbmMkts, 0), bands)
 	if !router.SetMode(source) {
 		return fmt.Errorf("invalid -source %q", source)
@@ -280,9 +347,7 @@ func run(ctx context.Context, cfg *Config, client *oms.Client, source, binanceUR
 	feedClient.Start()
 	defer feedClient.Stop()
 
-	// Per-bot ceiling stays under the gateway per-principal budget (GATEWAY_PRINCIPAL_RATE);
-	// the depth keepers need burst room to re-ladder through a price move.
-	governor := agents.NewGovernor(globalOps, globalOps, 8, 20)
+	governor := newGovernor(cfg, globalOps, time.Now)
 	stats := agents.NewStats()
 
 	// User stream followers (oe-stream /ws/v2), one per followed bot; each
@@ -301,55 +366,25 @@ func run(ctx context.Context, cfg *Config, client *oms.Client, source, binanceUR
 	var followers []*oms.UserWS
 	var healths []*agents.MarketHealth
 	for i, m := range cfg.Markets {
-		params := agents.MarketParams{
-			ID: m.ID, Symbol: m.Symbol, Tick: m.Tick, Lot: m.Lot, MaxQuantity: m.MaxQuantity,
-			BandLo: m.BandLo, BandHi: m.BandHi,
-			MinQty: m.MinQty, MaxQty: m.MaxQty,
-			BaseFloat: m.BaseFloat.Float(), BaseAssetID: m.BaseAssetID,
-		}
 		mh := &agents.MarketHealth{Symbol: m.Symbol}
 		healths = append(healths, mh)
-		env := agents.Env{Client: client, Router: router, Feed: feedClient,
-			Governor: governor, Stats: stats, Health: mh}
-		bots := cfg.Bots(i)
-		s := &agents.Scheduler{Symbol: m.Symbol, Fills: make(chan oms.OrderResponse, 256)}
-		for j := 0; j < makersPerMarket && j < len(bots); j++ {
-			s.Makers = append(s.Makers, agents.NewMaker(bots[j], params, env))
-			// Follow this maker's order updates so fills leave the ladder
-			// promptly (reconcile remains the safety net for drops).
-			if f := follow(bots[j], s); f != nil {
-				followers = append(followers, f)
-			}
+		s := newPopulation(cfg, i, agents.Env{Client: client, Router: router, Feed: feedClient,
+			Governor: governor, Stats: stats, Health: mh})
+		// Follow the order updates of every bot that keeps resting quotes, so
+		// fills leave its ladder promptly (reconcile remains the safety net
+		// for drops).
+		var quoting []int64
+		for _, mk := range s.Makers {
+			quoting = append(quoting, mk.Bot)
 		}
-		for j := makersPerMarket; j < makersPerMarket+takersPerMarket && j < len(bots); j++ {
-			s.Takers = append(s.Takers, agents.NewTaker(bots[j], params, env))
+		for _, d := range s.Depth {
+			quoting = append(quoting, d.Bot)
 		}
-		j := makersPerMarket + takersPerMarket
-		for k := 0; k < depthPerMarket && j < len(bots); k++ {
-			side := "BUY"
-			if k%2 == 1 {
-				side = "SELL"
-			}
-			s.Depth = append(s.Depth, agents.NewDepth(bots[j], side, params, env))
-			// Follow depth-bot order updates too: eaten rungs must leave the
-			// ladder immediately or the keeper can't refill through a move.
-			if f := follow(bots[j], s); f != nil {
-				followers = append(followers, f)
-			}
-			j++
+		if s.Stabilizer != nil {
+			quoting = append(quoting, s.Stabilizer.Bot)
 		}
-		for k := 0; k < noisePerMarket && j < len(bots); k++ {
-			s.Noise = append(s.Noise, agents.NewNoise(bots[j], params, env))
-			j++
-		}
-		// The liquidity backstop: one privileged bot per market that wakes only
-		// when the book goes one-sided or crossed (e.g. after a regime dump) and
-		// otherwise stays dormant. Follow its order events so filled backfill
-		// rungs leave its ladder promptly.
-		if cfg.StabilizerEnabled {
-			stabBot := cfg.StabilizerBot(i)
-			s.Stabilizer = agents.NewStabilizer(stabBot, params, env)
-			if f := follow(stabBot, s); f != nil {
+		for _, bot := range quoting {
+			if f := follow(bot, s); f != nil {
 				followers = append(followers, f)
 			}
 		}

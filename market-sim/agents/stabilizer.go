@@ -98,12 +98,12 @@ func (s *Stabilizer) OnOrderEvent(o oms.OrderResponse) {
 func (s *Stabilizer) Step(ctx context.Context) {
 	state, ok := s.Env.Router.Snapshot(s.Params.Symbol)
 	if !ok {
-		s.nextAt = time.Now().Add(time.Second)
+		s.nextAt = s.Env.now().Add(time.Second)
 		return
 	}
 	fair, step := s.Params.quoteCenter(state.Anchor)
 	book := s.Env.Feed.View(s.Params.ID)
-	now := time.Now()
+	now := s.Env.now()
 
 	// A halted market is an admin decision: never add flow into it; just let
 	// our resting orders age out and re-check later.
@@ -187,7 +187,7 @@ func (s *Stabilizer) clearStale(ctx context.Context, book feed.BookView, fair om
 
 // hit sends one marketable IOC order priced to cross the given stale level.
 func (s *Stabilizer) hit(ctx context.Context, side string, price oms.Money, levelQty float64) bool {
-	if !s.Env.Governor.Allow(s.Bot) {
+	if !s.Env.Governor.Allow(s.Bot, s.Params.ID, quoteUse(side)) {
 		s.Env.Stats.Throttled.Add(1)
 		return false
 	}
@@ -264,7 +264,7 @@ func (s *Stabilizer) backfill(ctx context.Context, side string, fair, step oms.M
 			offset = -offset
 		}
 		price := s.Params.offsetSteps(edge, offset, step)
-		if !s.Env.Governor.Allow(s.Bot) {
+		if !s.Env.Governor.Allow(s.Bot, s.Params.ID, quoteUse(side)) {
 			s.Env.Stats.Throttled.Add(1)
 			break
 		}
@@ -287,7 +287,7 @@ func (s *Stabilizer) backfill(ctx context.Context, side string, fair, step oms.M
 		budget--
 		placed++
 		ttl := 45*time.Second + time.Duration(rand.Int63n(30))*time.Second
-		s.orders[resp.OrderID] = &stabOrder{side: side, price: price, placedAt: time.Now(), ttl: ttl}
+		s.orders[resp.OrderID] = &stabOrder{side: side, price: price, placedAt: s.Env.now(), ttl: ttl}
 	}
 	return placed
 }

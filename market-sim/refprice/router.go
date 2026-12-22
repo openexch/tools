@@ -41,6 +41,8 @@ type Router struct {
 	mode     string // "auto" | live.Name() | fallback.Name()
 	active   string
 	statuses map[string]*MarketState
+	walks    map[string]*walk // the fallback walks by name
+	now      func() time.Time
 	stop     chan struct{}
 	wg       sync.WaitGroup
 
@@ -64,10 +66,38 @@ type MarketState struct {
 	// must not send new orders.
 	OutOfBand bool
 
-	live    float64 // latest live mid; 0 = none
-	quoted  bool    // orders may be out: from here on every move is capped
-	history []anchorAt
+	live     float64 // latest live mid; 0 = none
+	restored bool    // Anchor came from SetAnchor
+	quoted   bool    // orders may be out: from here on every move is capped
+	history  []anchorAt
+}
+
+// walk is one fallback price path: its regime and the markets that follow it.
+type walk struct {
+	name    string
 	regime  *regime
+	members []*MarketState
+}
+
+// align puts the members without a live price on one price before the first
+// order: that of a member with a live price, else of one with a restored
+// price. Markets of one walk then stay together.
+func (w *walk) align() {
+	from := w.members[0]
+	for _, s := range w.members {
+		if s.live > 0 && !s.OutOfBand {
+			from = s
+			break
+		}
+		if s.restored && !from.restored {
+			from = s
+		}
+	}
+	for _, s := range w.members {
+		if s.live == 0 {
+			s.Anchor = clampF(from.Anchor, s.bandLo, s.bandHi)
+		}
+	}
 }
 
 type anchorAt struct {
@@ -77,6 +107,7 @@ type anchorAt struct {
 
 type MarketBand struct {
 	Symbol      string
+	Walk        string // the fallback walk this market follows; markets may share one; "" = its own
 	AnchorStart float64
 	BandLo      float64
 	BandHi      float64
@@ -93,16 +124,28 @@ func NewRouter(live, fallback Source, bands []MarketBand) *Router {
 		Grace:        15 * time.Second,
 		mode:         "auto",
 		statuses:     map[string]*MarketState{},
+		walks:        map[string]*walk{},
+		now:          time.Now,
 		stop:         make(chan struct{}),
 	}
 	for _, b := range bands {
-		r.statuses[b.Symbol] = &MarketState{
+		s := &MarketState{
 			Symbol: b.Symbol,
 			Anchor: b.AnchorStart,
 			bandLo: b.BandLo * (1 + b.MarginPct/100),
 			bandHi: b.BandHi * (1 - b.MarginPct/100),
-			regime: newRegime(b.AnchorStart),
 		}
+		r.statuses[b.Symbol] = s
+		name := b.Walk
+		if name == "" {
+			name = b.Symbol
+		}
+		w := r.walks[name]
+		if w == nil {
+			w = &walk{name: name, regime: newRegime(b.AnchorStart)}
+			r.walks[name] = w
+		}
+		w.members = append(w.members, s)
 	}
 	r.active = r.fallback.Name()
 	if live != nil {
@@ -169,6 +212,10 @@ func (r *Router) release(force bool) bool {
 		log.Printf("[refprice] no live price within %s for %v: starting from the last known price", r.Grace, missing)
 	}
 	r.released = true
+	for _, w := range r.walks {
+		w.align()
+		w.regime = newRegime(w.members[0].Anchor)
+	}
 	for _, s := range r.statuses {
 		s.quoted = !s.OutOfBand
 	}
@@ -211,8 +258,7 @@ func (r *Router) SetAnchor(symbol string, anchor float64) {
 		log.Printf("[refprice] %s: restored price %g is outside %g..%g, ignored", symbol, anchor, s.bandLo, s.bandHi)
 		return
 	}
-	s.Anchor = anchor
-	s.regime = newRegime(anchor)
+	s.Anchor, s.restored = anchor, true
 }
 
 // ActiveSource reports which source currently drives anchors.
@@ -250,12 +296,16 @@ func (r *Router) activate(name string) {
 		if name != r.fallback.Name() {
 			continue
 		}
-		// The fallback walks on from the last price. What the live source said
-		// last is old by the time it is back.
-		s.regime = newRegime(s.Anchor)
+		// What the live source said last is old by the time it is back.
 		s.live = 0
 		s.OutOfBand = false
 		s.quoted = r.released
+	}
+	// The fallback walks on from the last price.
+	if name == r.fallback.Name() {
+		for _, w := range r.walks {
+			w.regime = newRegime(w.members[0].Anchor)
+		}
 	}
 }
 
@@ -263,9 +313,6 @@ func (r *Router) run() {
 	defer r.wg.Done()
 	health := time.NewTicker(time.Second)
 	defer health.Stop()
-	// On the fallback source regime drift applies on its own clock, ON TOP of
-	// the source's returns. On the live source the same clock closes a gap the
-	// move caps left between the anchor and the live price.
 	const regimeStep = 250 * time.Millisecond
 	regimes := time.NewTicker(regimeStep)
 	defer regimes.Stop()
@@ -282,20 +329,7 @@ func (r *Router) run() {
 		case t := <-r.fallback.Ticks():
 			r.consume(r.fallback.Name(), t)
 		case <-regimes.C:
-			r.mu.Lock()
-			live := r.active != r.fallback.Name()
-			for _, s := range r.statuses {
-				if live {
-					r.follow(s)
-					continue
-				}
-				drift := s.regime.step(s.Symbol, s.Anchor)
-				s.Drift = drift
-				if drift != 0 {
-					r.move(s, s.Anchor*math.Exp(drift*regimeStep.Seconds()))
-				}
-			}
-			r.mu.Unlock()
+			r.advance(regimeStep)
 		case <-health.C:
 			r.checkFailover()
 		}
@@ -305,6 +339,14 @@ func (r *Router) run() {
 func (r *Router) consume(from string, t RefTick) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if from == r.fallback.Name() {
+		if w := r.walks[t.Symbol]; w != nil && from == r.active && t.LogReturn != 0 {
+			for _, s := range w.members {
+				r.move(s, s.Anchor*math.Exp(t.LogReturn))
+			}
+		}
+		return
+	}
 	s, ok := r.statuses[t.Symbol]
 	if !ok {
 		return
@@ -324,12 +366,30 @@ func (r *Router) consume(from string, t RefTick) {
 		if from == r.active {
 			r.follow(s)
 		}
+	}
+}
+
+// advance moves the clock of the price by dt. On the fallback source the
+// regimes run, ON TOP of that source's returns; on the live source a gap the
+// move caps left between the anchor and the live price closes.
+func (r *Router) advance(dt time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.active != r.fallback.Name() {
+		for _, s := range r.statuses {
+			r.follow(s)
+		}
 		return
 	}
-	if from != r.active || t.LogReturn == 0 {
-		return
+	for _, w := range r.walks {
+		ret := w.regime.step(w.name, w.members[0].Anchor, dt)
+		for _, s := range w.members {
+			s.Drift = w.regime.drift
+			if ret != 0 {
+				r.move(s, s.Anchor*math.Exp(ret))
+			}
+		}
 	}
-	r.move(s, s.Anchor*math.Exp(t.LogReturn))
 }
 
 // follow brings the anchor to the live price: at once while no order of this
@@ -360,7 +420,7 @@ func (r *Router) follow(s *MarketState) {
 // move brings the anchor towards target, as far as the move caps and the band
 // margin allow.
 func (r *Router) move(s *MarketState, target float64) {
-	now := time.Now()
+	now := r.now()
 	logAnchor := math.Log(s.Anchor)
 	want := math.Log(target)
 	next := clampF(want, logAnchor-r.MaxTickMove, logAnchor+r.MaxTickMove)

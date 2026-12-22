@@ -28,9 +28,11 @@ type Scheduler struct {
 	cancel       context.CancelFunc
 	wg           sync.WaitGroup
 	nextDepthRec time.Time
+	turn         int
 }
 
-const tickInterval = 200 * time.Millisecond
+// TickInterval is the time between two Steps.
+const TickInterval = 200 * time.Millisecond
 
 func (s *Scheduler) Start() {
 	if s.Fills == nil {
@@ -44,43 +46,53 @@ func (s *Scheduler) Start() {
 
 func (s *Scheduler) run(ctx context.Context) {
 	defer s.wg.Done()
-	ticker := time.NewTicker(tickInterval)
+	ticker := time.NewTicker(TickInterval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
-			s.drainFills()
-			for _, t := range s.Takers {
-				t.Tick(ctx, tickInterval)
-			}
-			for _, n := range s.Noise {
-				if n.Due(now) {
-					n.Step(ctx)
-				}
-			}
-			for _, d := range s.Depth {
-				if d.Due(now) {
-					d.Step(ctx)
-				}
-			}
-			for _, m := range s.Makers {
-				if m.Due(now) {
-					m.Step(ctx)
-				}
-				if m.ReconcileDue(now) {
-					m.Reconcile(ctx)
-				}
-			}
-			if s.Stabilizer != nil && s.Stabilizer.Due(now) {
-				s.Stabilizer.Step(ctx)
-			}
-			if now.After(s.nextDepthRec) {
-				s.nextDepthRec = now.Add(45 * time.Second)
-				for _, d := range s.Depth {
-					d.Reconcile(ctx)
-				}
+			s.Step(ctx, now)
+		}
+	}
+}
+
+// Step runs every agent that is due at now. Start calls it every TickInterval.
+func (s *Scheduler) Step(ctx context.Context, now time.Time) {
+	s.drainFills()
+	// The quotes come first, and each depth side leads in turn: the governor's
+	// common pool is served in this order.
+	s.turn++
+	for i := range s.Depth {
+		if d := s.Depth[(i+s.turn)%len(s.Depth)]; d.Due(now) {
+			d.Step(ctx)
+		}
+	}
+	for _, m := range s.Makers {
+		if m.Due(now) {
+			m.Step(ctx)
+		}
+		if m.ReconcileDue(now) {
+			m.Reconcile(ctx)
+		}
+	}
+	if s.Stabilizer != nil && s.Stabilizer.Due(now) {
+		s.Stabilizer.Step(ctx)
+	}
+	for _, t := range s.Takers {
+		t.Tick(ctx, TickInterval)
+	}
+	for _, n := range s.Noise {
+		if n.Due(now) {
+			n.Step(ctx)
+		}
+	}
+	if now.After(s.nextDepthRec) {
+		s.nextDepthRec = now.Add(45 * time.Second)
+		for _, d := range s.Depth {
+			if !d.Reconcile(ctx) {
+				s.nextDepthRec = now.Add(time.Second)
 			}
 		}
 	}

@@ -11,7 +11,7 @@ import "time"
 type RefTick struct {
 	Symbol    string  // sim market symbol, e.g. "BTC-USD"
 	Mid       float64 // price level (live source); 0 = none
-	LogReturn float64 // return on the current price (fallback source)
+	LogReturn float64 // return on the current price (fallback source; Symbol then names the walk)
 	// TakerSide/Qty hint from live trades ("BUY"/"SELL"/""), drives burst
 	// intensity and taker direction bias.
 	TakerSide string

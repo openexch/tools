@@ -214,8 +214,8 @@ func TestRegimesRunOnlyOnTheFallback(t *testing.T) {
 		r.consume("live", RefTick{Symbol: "BTC-USD", Mid: 45339})
 		r.release(false)
 		r.SetMode(mode)
-		reg := r.statuses["BTC-USD"].regime
-		reg.state, reg.drift, reg.until = regimePump, 0.0007, time.Now().Add(time.Hour)
+		reg := r.walks["BTC-USD"].regime
+		reg.state, reg.drift, reg.left = regimePump, 0.0007, time.Hour
 		r.Start()
 		time.Sleep(700 * time.Millisecond)
 		r.Stop()

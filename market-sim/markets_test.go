@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -278,7 +279,7 @@ func TestAgentOrdersFitTheMarket(t *testing.T) {
 			params := agents.MarketParams{ID: m.ID, Symbol: m.Symbol, Tick: m.Tick, Lot: m.Lot, MaxQuantity: m.MaxQuantity,
 				BandLo: m.BandLo, BandHi: m.BandHi, MinQty: m.MinQty, MaxQty: m.MaxQty, BaseFloat: m.BaseFloat.Float(), BaseAssetID: m.BaseAssetID}
 			env := agents.Env{Client: client, Router: router, Stats: agents.NewStats(),
-				Feed: marketFeed(t, m.ID, mid, step, 17), Governor: agents.NewGovernor(1e6, 1e6, 1e6, 1e6)}
+				Feed: marketFeed(t, m.ID, mid, step, 17), Governor: agents.NewGovernor(1e6, []int{m.ID}, 1e6, 1e6, time.Now)}
 			ctx := context.Background()
 
 			check := func(who string, orders []sentOrder) {
@@ -364,7 +365,7 @@ func TestAgentsPauseOutsideTheMargin(t *testing.T) {
 	params := agents.MarketParams{ID: m.ID, Symbol: m.Symbol, Tick: m.Tick, Lot: m.Lot, MaxQuantity: m.MaxQuantity,
 		BandLo: m.BandLo, BandHi: m.BandHi, MinQty: m.MinQty, MaxQty: m.MaxQty}
 	env := agents.Env{Client: client, Router: router, Stats: agents.NewStats(),
-		Feed: marketFeed(t, m.ID, oms.MustMoney("100000"), oms.MustMoney("15"), 10), Governor: agents.NewGovernor(1e6, 1e6, 1e6, 1e6)}
+		Feed: marketFeed(t, m.ID, oms.MustMoney("100000"), oms.MustMoney("15"), 10), Governor: agents.NewGovernor(1e6, []int{m.ID}, 1e6, 1e6, time.Now)}
 	ctx := context.Background()
 	noise, taker := agents.NewNoise(3, params, env), agents.NewTaker(4, params, env)
 	agents.NewDepth(1, "BUY", params, env).Step(ctx)
@@ -391,5 +392,24 @@ func (o *onePrice) Stop()                          {}
 func TestCatalogInterfaceVersion(t *testing.T) {
 	if v := describeBuild().Provides["market-sim-catalog"]; v != 2 {
 		t.Fatalf("market-sim-catalog %d", v)
+	}
+}
+
+// Markets on the same base asset follow one fallback walk.
+func TestFallbackWalksArePerBaseAsset(t *testing.T) {
+	cfg := installedSeven(t)
+	walks, bands := fallbackWalks(&cfg)
+	vol := map[string]float64{}
+	for _, w := range walks {
+		vol[w.Symbol] = w.VolPerSec
+	}
+	want := map[string]float64{"BTC": 0.00009, "ETH": 0.000125, "SOL": 0.00016, "XRP": 0.000145, "DOGE": 0.00017}
+	if len(walks) != len(want) || !reflect.DeepEqual(vol, want) {
+		t.Fatalf("walks %+v", walks)
+	}
+	for _, b := range bands {
+		if base, _, _ := strings.Cut(b.Symbol, "-"); b.Walk != base {
+			t.Errorf("%s follows %q", b.Symbol, b.Walk)
+		}
 	}
 }

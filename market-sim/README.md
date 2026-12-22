@@ -101,7 +101,7 @@ and speaks (`requires`, here `gateway-api` as an inclusive `[min, max]` range) a
 | `-anchor-file` | `SIM_ANCHOR_FILE` | `anchors.json` (reference-price persistence, empty disables) |
 | `-markets` | | all markets in `DefaultMarkets`, or select symbols or an installed catalog |
 | `-bot-base`, `-bots-per-market`, `-canary-bot` | | `900001`, `10`, `900999` |
-| `-global-ops` | | `100` gateway operations per second across all markets |
+| `-global-ops` | | `100` gateway operations per second across all markets, shared evenly (see below) |
 
 ## Health surface
 
@@ -127,7 +127,9 @@ The market feed speaks the viewer protocol: one connection per market, one `subs
 ## Design points
 
 - The reference price is the live mid. At start the simulator waits up to 15 s for the first live price of every market and takes it at once, before any order is sent; it replaces the price restored from `-anchor-file`. From then on a move is capped at 0.5% per update and 3% per minute, so after an outage the price returns to the live level step by step.
-- While the live source is down the GBM fallback continues from the last price. Artificial pumps and dumps run only then.
+- While the live source is down the GBM fallback continues from the last price. Its volatility is that of the real coin (50 to 95 percent a year). Artificial pumps and dumps run only then and move the price by 0.1 to 0.5 percent each.
+- Markets on the same base asset (BTC-USD and BTC-USDT) share one fallback walk, pumps and dumps included.
+- `-global-ops` is dealt out evenly to the BUY and the SELL quotes of every market; what one does not use, the others may borrow. Quotes come before takers and noise when the budget is short.
 - The reference price stays 15% inside each edge of the engine band (minimum price x 1.15, maximum price x 0.85). When the live price is outside, that market sends no new orders and logs it until the price is back; the canary fails if it is the canary's market.
 - Agents space their prices by a quote step of about 1.5 basis points of the reference price: a whole number of ticks, at least one. Quantities are rounded down to whole lots, at least one lot.
 - Agents place and cancel. They never amend; a reprice is cancel then re-place.
