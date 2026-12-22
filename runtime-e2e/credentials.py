@@ -7,8 +7,9 @@ field is mandatory and ``users=*`` is the only any-user form (a key with no user
 every fixture principal is any-user. Clients receive one ``keyId:CLASS:secretHex`` credential (unchanged).
 The ME table holds classes FORWARDER and ADMIN, one REPLICA key per member (the member's own ME_AUTH_CREDENTIAL, presented
 to its peers' archives) and GATEWAY keys for the ME journal archive's readers: the probe's journal reader, each bridge
-(ME_JOURNAL_READER_CREDENTIAL) and the market-data slot (SETTLEMENT_JOURNAL_READER_KEY_IDS names exactly these). The replica's REPLICA key (SessionClass.REPLICA, 7 since money-schema
-v7) is minted only for a manifest that runs the replica, so a table never names a class an older core cannot load. Evidence carries key ids and classes
+(ME_JOURNAL_READER_CREDENTIAL) and the market-data slot (SETTLEMENT_JOURNAL_READER_KEY_IDS names exactly these). The
+core table holds one REPLICA key per member too (CORE_AUTH_CREDENTIAL) and the money projector's reader key; the replica's
+own REPLICA key is minted only for a manifest that runs the replica. Evidence carries key ids and classes
 only; ``secrets()`` is what the fixture redacts from every retained log.
 """
 import secrets
@@ -22,6 +23,10 @@ PRINCIPALS = [
     ('probe-gateway', 'ae', 'GATEWAY', 11), ('probe-admin', 'ae', 'ADMIN', 12), ('probe-tool', 'ae', 'TOOL', 13),
     ('probe-forwarder', 'ae', 'FORWARDER', 14),
     ('fwd0', 'ae', 'FORWARDER', 21), ('fwd1', 'ae', 'FORWARDER', 22),
+    # each core member's own REPLICA key: its CORE_AUTH_CREDENTIAL, presented to its peers' archives
+    ('ae0', 'ae', 'REPLICA', 42), ('ae1', 'ae', 'REPLICA', 43), ('ae2', 'ae', 'REPLICA', 44),
+    # the money projector's reader key on the core archives; the core fixes its id (CoreAuth.MONEY_READER_ID)
+    ('projector', 'ae', 'GATEWAY', 2147483647),
     ('bridge0', 'ae', 'BRIDGE', 31), ('bridge1', 'ae', 'BRIDGE', 32),
     ('fwd0', 'me', 'FORWARDER', 121), ('fwd1', 'me', 'FORWARDER', 122), ('probe-admin', 'me', 'ADMIN', 112),
     # the JournalProbe dump's reader key on the ME journal archive (a GATEWAY key named in SETTLEMENT_JOURNAL_READER_KEY_IDS)
@@ -49,7 +54,9 @@ PROJECTION_PRINCIPALS = [('pj0', 'ae', 'GATEWAY', 57), ('pj1', 'ae', 'GATEWAY', 
 MARKETDATA_PRINCIPALS = [('md0', 'me', 'GATEWAY', 131)]
 # The principals whose GATEWAY key may read the ME journal archive (SETTLEMENT_JOURNAL_READER_KEY_IDS), when minted
 JOURNAL_READERS = ('probe-journal', 'bridge0', 'bridge1', 'md0')
-# Which of them are the settlement bridges (SETTLEMENT_JOURNAL_BRIDGE_KEY_IDS)
+# The principals whose GATEWAY key may read the core archives (CORE_ARCHIVE_READER_KEY_IDS), when minted
+CORE_JOURNAL_READERS = ('projector', 'pj0', 'pj1')
+# Which of the ME's journal readers are the settlement bridges (SETTLEMENT_JOURNAL_BRIDGE_KEY_IDS)
 JOURNAL_BRIDGES = ('bridge0', 'bridge1')
 # A user API key of the gateway's api-key auth mode (GATEWAY_API_KEYS_FILE, one ``key:userId`` per line): 32 random
 # bytes as 64 hex characters (the gateway's floor is 16 characters)
@@ -88,15 +95,19 @@ class KeyRing:
 
     def journal_reader_key_ids(self):
         """SETTLEMENT_JOURNAL_READER_KEY_IDS: the ME GATEWAY key ids of the minted JOURNAL_READERS, comma-joined, sorted."""
-        return self._journal_key_ids(JOURNAL_READERS)
+        return self._journal_key_ids(JOURNAL_READERS, 'me')
+
+    def core_journal_reader_key_ids(self):
+        """CORE_ARCHIVE_READER_KEY_IDS: the core GATEWAY key ids of the minted CORE_JOURNAL_READERS, comma-joined, sorted."""
+        return self._journal_key_ids(CORE_JOURNAL_READERS, 'ae')
 
     def journal_bridge_key_ids(self):
         """SETTLEMENT_JOURNAL_BRIDGE_KEY_IDS: the ids of journal_reader_key_ids() that the settlement bridges present."""
-        return self._journal_key_ids(JOURNAL_BRIDGES)
+        return self._journal_key_ids(JOURNAL_BRIDGES, 'me')
 
-    def _journal_key_ids(self, principals):
-        ids = sorted(self.keys[(p, 'me')][0] for p in principals if (p, 'me') in self.keys)
-        if any(self.keys[(p, 'me')][1] != 'GATEWAY' for p in principals if (p, 'me') in self.keys):
+    def _journal_key_ids(self, principals, cluster):
+        ids = sorted(self.keys[(p, cluster)][0] for p in principals if (p, cluster) in self.keys)
+        if any(self.keys[(p, cluster)][1] != 'GATEWAY' for p in principals if (p, cluster) in self.keys):
             raise ValueError('a journal reader key must be of class GATEWAY')
         return ','.join(str(i) for i in ids)
 

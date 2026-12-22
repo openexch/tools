@@ -20,7 +20,6 @@ import subprocess
 import threading
 import time
 import uuid
-import zipfile
 
 from contracts import FP, Inconclusive, Violation
 import core_contracts
@@ -35,6 +34,7 @@ LABEL = 'org.openexchange.runtime-fixture'
 JAVA = ['java', '--add-opens', 'java.base/jdk.internal.misc=ALL-UNNAMED',
         '--add-opens', 'java.base/sun.nio.ch=ALL-UNNAMED',
         '--add-opens', 'java.base/java.nio=ALL-UNNAMED',
+        '--add-opens', 'java.base/java.util.zip=ALL-UNNAMED',      # the archives' record checksum
         '-Xms128m', '-Xmx512m', '-Duser.home=/data', '-Daeron.dir=/dev/shm/aeron',
         '-Daeron.threading.mode=SHARED', '-Daeron.archive.threading.mode=SHARED',
         # read by none of today's engines (the core and the ME set the length explicitly; the core takes
@@ -43,7 +43,7 @@ JAVA = ['java', '--add-opens', 'java.base/jdk.internal.misc=ALL-UNNAMED',
 
 ENGINE_COMMON = {'CLUSTER_PORT_STRIDE': '100', 'BASE_DIR': '/data/state', 'TRANSPORT_DRIVER_MODE': 'embedded',
                  'TRANSPORT_IDLE_MODE': 'backoff', 'TRANSPORT_TERM_LENGTH': '1m', 'TRANSPORT_LOG_TERM_LENGTH': '1m',
-                 'TRANSPORT_SNAPSHOT_TERM_LENGTH': '1m', 'MATCH_ENGINE_BOOK_CAPACITY': '4096',
+                 'TRANSPORT_SNAPSHOT_TERM_LENGTH': '1m',
                  'SNAPSHOT_LOG_BYTES': '1073741824', 'SNAPSHOT_INTERVAL_MINUTES': '5',
                  # cluster-kit 0.1.43: the consensus clock's unit, required (no default), exactly us
                  'CLUSTER_TIME_UNIT': 'us'}
@@ -336,7 +336,7 @@ class CoreFixture:
         self.pg_port = self.m['postgres_port']
         if type(self.pg_port) is not int or not 1024 < self.pg_port < 65536:
             raise Violation('invalid fixture postgres port')
-        # The REPLICA key only when this manifest runs the replica (an older core refuses a table naming the class)
+        # The replica's key only when this manifest runs the replica
         self.gateway_slots = core_contracts.gateway_manifest(self.m)
         self.projection_slots = core_contracts.projection_manifest(self.m)
         self.marketdata_slots = core_contracts.marketdata_manifest(self.m)
@@ -426,8 +426,10 @@ try:
 except urllib.error.HTTPError as e:print(json.dumps({'status':e.code,'body':e.read().decode()}))
 except Exception as e:print(json.dumps({'status':0,'error':str(e)}))
 '''
-        response = self.execute('probe', ['python3', '-c', code],
-                                input=json.dumps({'url': f'http://{self.m["nodes"][name]}:{port}{path}'}), timeout=15)
+        # the money projector serves its endpoint on its own loopback only
+        source, host = (name, '127.0.0.1') if name == 'projector' else ('probe', self.m['nodes'][name])
+        response = self.execute(source, ['python3', '-c', code],
+                                input=json.dumps({'url': f'http://{host}:{port}{path}'}), timeout=15)
         return json.loads(response.stdout)
 
     def wait_http(self, name, port, path, timeout=90, predicate=None):
@@ -562,7 +564,7 @@ except Exception as e:print(json.dumps({'status':0,'error':str(e)}))
         createdb, createrole, replication or bypassrls right; idempotent."""
         sql = [f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{group}') THEN CREATE ROLE {group} NOLOGIN; "
                f"END IF; END $$" for group in (core_contracts.HISTORY_READER_GROUP, core_contracts.MONEY_READER_GROUP,
-                                               core_contracts.HISTORY_PRUNER_GROUP)]
+                                               core_contracts.MONEY_CHECK_READER_GROUP, core_contracts.HISTORY_PRUNER_GROUP)]
         for role in sorted(core_contracts.LOGIN_ROLES):
             sql.append(f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{role}') THEN CREATE ROLE {role} "
                        f"LOGIN; END IF; END $$")
@@ -740,15 +742,14 @@ except Exception as e:print(json.dumps({'status':0,'error':str(e)}))
         return f'postgresql://{user}@{self.gateway}:{self.pg_port}/{database}'
 
     def create_money_database(self):
-        """The run's money database and the projector jar's packaged migrations (start_database, and reset_projection),
-        applied as the money projector's login role, so it owns the money tables; the retention role is then left with
-        TRUNCATE alone on the two history tables (the reset; its age delete is the schema's own function)."""
+        """The run's money database (start_database, and reset_projection), empty: the money projector applies its own
+        schema at its start as its login role, so it owns the money tables, and refuses a database another applier
+        migrated without its record."""
         self.create_database('r01_money')
-        with zipfile.ZipFile(self.m['artifacts']['projector']['path']) as jar:
-            schemas = sorted(n for n in jar.namelist() if n.startswith('db/migration/V') and n.endswith('.sql'))
-            if not schemas: raise Inconclusive('missing packaged projector schema')
-            for name in schemas:
-                self.psql('r01_money', jar.read(name).decode(), role=core_contracts.MONEY_PROJECTOR_LOGIN)
+
+    def settle_money_grants(self):
+        """After the projector applied its schema: the retention role is left with TRUNCATE alone on the two history
+        tables (the reset; its age delete is the schema's own function)."""
         # As the console after each money migration run: the writer's default privileges gave the retention role a right
         # on every new relation; it keeps TRUNCATE on the money history tables only (a lookup table, the retention mark
         # or a view is not history)
@@ -894,7 +895,8 @@ except Exception as e:print(json.dumps({'status':0,'error':str(e)}))
 
     def engine_env(self, engine, index):
         addresses = ','.join(self.m['nodes'][engine + str(i)] for i in range(3))
-        env = {**ENGINE_COMMON, 'CLUSTER_NODE': str(index), 'CLUSTER_ADDRESSES': addresses,
+        settings = core_contracts.MATCH_MEMBER_SETTINGS if engine == 'me' else core_contracts.CORE_MEMBER_SETTINGS
+        env = {**ENGINE_COMMON, **settings, 'CLUSTER_NODE': str(index), 'CLUSTER_ADDRESSES': addresses,
                'CLUSTER_PORT_BASE': str(self.m['ports'][engine + '_base']),
                'CLUSTER_PORT_STRIDE': str(self.m['ports']['stride'])}
         if engine == 'me':
@@ -910,7 +912,11 @@ except Exception as e:print(json.dumps({'status':0,'error':str(e)}))
             env[me['credential_env']] = self.keys.credential(f'me{index}', 'me')
         else:
             env['CORE_NODE_PORT'] = str(core_contracts.engine_http_port(self.m['ports'], f'ae{index}'))
+            env['AERON_DIR'] = '/dev/shm/aeron'     # required in both driver modes; the wrapper's in external mode
             env['CORE_AUTH_KEYS'] = self.keys.table('ae')
+            # the member's own REPLICA key, presented to its peers' archives, and the keys that may read the journals
+            env['CORE_AUTH_CREDENTIAL'] = self.keys.credential(f'ae{index}', 'ae')
+            env['CORE_ARCHIVE_READER_KEY_IDS'] = self.keys.core_journal_reader_key_ids()
             if self.projector_binary():
                 # the member's replay gauge counts the history projector's replays (its reader budget reads it)
                 env['CORE_ARCHIVE_REPLAY_PROBE_STREAM'] = core_contracts.HISTORY_PROJECTOR_JOURNAL['HISTORY_PROJECTOR_REPLAY_STREAM']
@@ -954,9 +960,10 @@ except Exception as e:print(json.dumps({'status':0,'error':str(e)}))
         table (its own archive admits a reader only with a proof of a REPLICA key of it), the fixture term, and the
         kind's own replica settings. External mode attaches to its wrapper's aeronmd."""
         nodes, ports = self.m['nodes'], self.m['ports']
-        env = {**core_contracts.REPLICA_ENV, 'BASE_DIR': ENGINE_COMMON['BASE_DIR'],
+        env = {**core_contracts.REPLICA_SETTINGS, **core_contracts.REPLICA_ENV, 'BASE_DIR': ENGINE_COMMON['BASE_DIR'],
                'CLUSTER_ADDRESSES': ','.join(nodes[f'ae{i}'] for i in range(3)), 'CLUSTER_PORT_BASE': str(ports['ae_base']),
                'CLUSTER_PORT_STRIDE': str(ports['stride']), 'CLUSTER_REPLICA_ADDRESS': nodes['shadow0'],
+               'AERON_DIR': '/dev/shm/aeron',       # required in both driver modes; the wrapper's in external mode
                'CORE_NODE_PORT': str(core_contracts.engine_http_port(ports, 'shadow0')),
                'SHADOW_PULL_SOURCES': ','.join(self.archive_endpoint(f'ae{i}') for i in range(3)),
                'TRANSPORT_LOG_TERM_LENGTH': ENGINE_COMMON['TRANSPORT_LOG_TERM_LENGTH'],
@@ -1051,9 +1058,11 @@ except Exception as e:print(json.dumps({'status':0,'error':str(e)}))
                 'T1_ME_MARKETS': '5', 'T1_LOCAL_HOST': self.m['nodes']['probe']}
 
     def projector_env(self):
-        return {'PROJECTOR_POSTGRES_URL': f'jdbc:postgresql://{self.gateway}:{self.pg_port}/r01_money',
+        return {**core_contracts.PROCESS_SETTINGS, 'PROJECTOR_POSTGRES_URL': f'jdbc:postgresql://{self.gateway}:{self.pg_port}/r01_money',
                 'PROJECTOR_POSTGRES_USER': core_contracts.MONEY_PROJECTOR_LOGIN, 'PROJECTOR_POSTGRES_PASSWORD': 'synthetic-fixture-only',
                 'PROJECTOR_CORE_JOURNAL_ARCHIVES': ','.join(self.m['nodes'][f'ae{i}'] + ':' + str(19301 + 100 * i) for i in range(3)),
+                'PROJECTOR_CORE_ARCHIVE_CONTROL_STREAM_ID': str(core_contracts.CORE_ARCHIVE_CONTROL_STREAM_ID),
+                'CORE_AUTH_CREDENTIAL': self.keys.credential('projector', 'ae'),
                 'PROJECTOR_LOCAL_HOST': self.m['nodes']['projector'], 'PROJECTOR_METRICS_PORT': str(self.m['ports']['projector_http']),
                 # the genesis of the core journal it follows, in decimal
                 'PROJECTOR_CORE_GENESIS_ID': str(int(self.genesis_id(self.life('core')), 16)),
@@ -1503,11 +1512,25 @@ except Exception as e:print(json.dumps({'status':0,'error':str(e)}))
             raise Inconclusive('money journal could not be armed through the core probe: ' + meaning)
 
     def start_projector(self, plan):
-        if 'projector' in self.registry['containers']:      # A second life restarts the same container, never spawns
-            self.restart('projector')
-            return
+        if 'projector' in self.registry['containers']:
+            self.remove_projector()     # a later life has another core genesis, a setting of the process
         self.spawn('projector', self.projector_command(), self.projector_env())
         self.wait_http('projector', self.m['ports']['projector_http'], '/health')
+        self.settle_money_grants()
+        self.close_fault('projector')
+
+    def remove_projector(self):
+        """Remove the stopped projector's container, its log and state dir kept under the life it served."""
+        cid = self.registry['containers']['projector']
+        if self.inspect('container', cid)['State']['Running']:
+            raise Violation('the projector of the earlier life is still running')
+        life = self.life('core') - 1
+        logs = self.command(['docker', 'logs', '--timestamps', cid], check=False)
+        (self.root / 'logs' / f'projector.life-{life}.log').write_text(redact(logs.stdout + logs.stderr, self.secret_values))
+        state = self.root / 'state'
+        (state / 'projector').rename(state / f'projector.life-{life}')
+        self.command(['docker', 'rm', cid])
+        del self.registry['containers']['projector']; self.save()
 
     def start_or_restart_slot(self, slot):
         """start_slot on the first life; restart() of the same container on a later one (regenesis)."""
@@ -2764,8 +2787,8 @@ except Exception as e:print(json.dumps({'status':0,'error':str(e)}))
 
     def reset_projection(self, out_dir=None):
         """Stop the projector, dump every table of the run's money database to ``<out>/life-<n>/money_journal.pg.jsonl``
-        (life-1 rows are evidence), then drop and recreate the database with the projector's packaged migrations,
-        as start_database did. The projector comes back through restart() in the next life's genesis."""
+        (life-1 rows are evidence), then drop and recreate the database empty,
+        as start_database did. The projector comes back in the next life's genesis (start_projector)."""
         life = self.life('core')
         cid = self.registry['containers'].get('projector')
         stopped = None

@@ -179,7 +179,7 @@ class CredentialsTest(unittest.TestCase):
     def test_tables_credentials_and_evidence_without_secrets(self):
         ring = KeyRing()
         ae = ring.table('ae').split(';')
-        self.assertEqual({e.split(':')[1] for e in ae}, {'GATEWAY', 'ADMIN', 'TOOL', 'FORWARDER', 'BRIDGE'})
+        self.assertEqual({e.split(':')[1] for e in ae}, {'GATEWAY', 'ADMIN', 'TOOL', 'FORWARDER', 'BRIDGE', 'REPLICA'})
         self.assertEqual({e.split(':')[1] for e in ring.table('me').split(';')}, {'FORWARDER', 'ADMIN', 'GATEWAY', 'REPLICA'})
         self.assertTrue(all(len(e.split(':')[2]) == 64 for e in ae))
         # Every key carries the explicit any-user scope; a missing users field fails the load
@@ -191,6 +191,16 @@ class CredentialsTest(unittest.TestCase):
             self.assertNotIn(secret, evidence)
         self.assertIn('shadow0', ring.evidence()['reserved'])
         self.assertNotEqual(KeyRing().secrets(), ring.secrets())
+
+    def test_core_members_and_the_money_projector_get_their_own_keys(self):
+        ring = KeyRing()
+        for i, key_id in enumerate((42, 43, 44)):
+            self.assertTrue(ring.credential(f'ae{i}', 'ae').startswith(f'{key_id}:REPLICA:'))
+        # the id the core reserves for the money projector's reader key
+        self.assertTrue(ring.credential('projector', 'ae').startswith('2147483647:GATEWAY:'))
+        self.assertEqual(ring.core_journal_reader_key_ids(), '2147483647')
+        self.assertIn('2147483647', KeyRing(projection=True).core_journal_reader_key_ids().split(','))
+        self.assertEqual(len(KeyRing(projection=True).core_journal_reader_key_ids().split(',')), 3)
 
     def test_me_members_and_journal_readers_get_their_own_keys(self):
         ring = KeyRing()
@@ -1334,10 +1344,6 @@ class WipeEngineTest(LifecycleBase):
 class ResetProjectionTest(LifecycleBase):
     def test_reset_projection_dumps_before_drop(self):
         m = ext_manifest(self.dir)
-        jar = Path(self.dir) / 'projector-mig.jar'
-        with zipfile.ZipFile(jar, 'w') as z:
-            z.writestr('db/migration/V1__money.sql', 'CREATE TABLE money_journal (journal_seq bigint);')
-        m['artifacts']['projector']['path'] = str(jar)
         f = self.fx(m)
         f.registry.update(lives={'1': {'core': {'genesis_id': '0x1'}}})
         self.docker.polite.update(projector=(0, 0.3))
@@ -1361,14 +1367,8 @@ class ResetProjectionTest(LifecycleBase):
         drop = next(i for i, s in enumerate(sqls) if s.startswith('DROP DATABASE r01_money'))
         self.assertLess(max(i for i, s in enumerate(sqls) if ' t' in s and 'json_agg' in s), drop)
         self.assertEqual(sqls[drop + 1], 'CREATE DATABASE r01_money OWNER core')
-        # the role plan's grants and default privileges, then the packaged migrations re-applied as the money projector's
-        # login role (it owns the money tables), then the retention role left with TRUNCATE alone on the two history tables
-        defaults = next(i for i, s in enumerate(sqls) if s.startswith('ALTER DEFAULT PRIVILEGES FOR ROLE core'))
-        migration = next(i for i, c in enumerate(calls) if 'CREATE TABLE money_journal' in c[1])
-        self.assertLess(defaults, migration)
-        self.assertEqual(calls[migration][2], 'core')
-        self.assertIn("'REVOKE ALL ON public.money_journal FROM history_retention'; EXECUTE "
-                      "'GRANT TRUNCATE ON public.money_journal TO history_retention'", sqls[-2])
+        # the role plan's grants and default privileges on an empty database: the projector applies its own schema
+        self.assertFalse([s for s in sqls if 'CREATE TABLE' in s])
         self.assertIn('ALTER DEFAULT PRIVILEGES FOR ROLE core GRANT TRUNCATE ON TABLES TO history_retention', sqls)
         self.assertEqual((w['kind'], w['life'], w['tables']), ('reset_projection', 1, {'money_journal': 2, 'money_journal_leg': 1}))
         self.assertEqual(json.loads(dump.read_text().splitlines()[0]), {'table': 'money_journal', 'row': {'journal_seq': 1}})
@@ -1548,9 +1548,9 @@ class RegenesisTest(LifecycleBase):
         restarted = []
         f.restart = lambda name, **kw: restarted.append(name) or {'kind': 'restart', 'target': name}
         f.registry['slots'] = {}
-        for step in ('start_projector', 'start_bridges', 'start_forwarders'):
+        for step in ('start_bridges', 'start_forwarders'):
             getattr(f, step)({})
-        self.assertEqual(restarted, ['projector', 'bridge0', 'bridge1', 'fwd0', 'fwd1'])
+        self.assertEqual(restarted, ['bridge0', 'bridge1', 'fwd0', 'fwd1'])
         self.assertEqual(f.slots['bridge0']['state'], 'STARTED'); self.assertEqual(f.slots['fwd1']['artifact'], 'forwarder')
         self.assertEqual(f.slots['shadow0']['state'], 'RESERVED')
 
@@ -1853,10 +1853,61 @@ class ProjectorDriverFixtureTest(LifecycleBase):
         f = self.fx(projector_manifest(self.dir), roles=())
         spawned = []
         f.spawn = lambda name, command, env: spawned.append((name, command, env))
+        settled = []
+        f.settle_money_grants = lambda: settled.append(len(spawned))
         f.start_projector(None)
+        self.assertEqual(settled, [1])                                      # once its schema is applied
         self.assertEqual(spawned[0][0], 'projector')
         self.assertEqual(spawned[0][1][:2], ['sh', '-c'])
         self.assertEqual(spawned[0][2]['PROJECTOR_DRIVER_MODE'], 'external')
+
+
+    def test_a_later_life_gets_a_new_projector_with_its_own_genesis(self):
+        f = self.fx(); life1(f)
+        f.registry['lives']['2'] = {'me': {}, 'core': {}}
+        f.registry['fault_targets'] = {'projector': {'kind': 'stop'}}
+        f.settle_money_grants = lambda: None
+        spawned = []
+        f.spawn = lambda name, command, env: spawned.append((name, env['PROJECTOR_CORE_GENESIS_ID']))
+        with self.assertRaisesRegex(Violation, 'still running'):
+            f.start_projector(None)
+        self.docker.state['c-projector'].update(Running=False, ExitCode=0)
+        f.start_projector(None)
+        self.assertEqual(spawned, [('projector', str(int(f.genesis_id(2), 16)))])
+        self.assertIn(['docker', 'rm', 'c-projector'], self.docker.calls)
+        self.assertTrue((f.root / 'state' / 'projector.life-1').is_dir())   # the first life's evidence is kept
+        self.assertTrue((f.root / 'logs' / 'projector.life-1.log').exists())
+        self.assertNotIn('projector', f.registry['fault_targets'])
+
+    def test_the_projector_endpoint_is_read_inside_its_container(self):
+        f = fixture_for(ext_manifest(self.dir), self.dir)
+        calls = []
+        f.execute = lambda role, argv, input=None, timeout=None: calls.append((role, json.loads(input)['url'])) or \
+            mock.Mock(stdout='{"status": 200, "body": ""}')
+        f.http('projector', 1, '/health'); f.http('ae0', 1, '/ready')
+        self.assertEqual(calls, [('projector', 'http://127.0.0.1:1/health'), ('probe', f'http://{f.m["nodes"]["ae0"]}:1/ready')])
+
+
+class EngineSettingsTest(LifecycleBase):
+    def test_members_carry_every_setting_the_engines_require(self):
+        f = self.fx(ext_manifest(self.dir), roles=())
+        for engine, settings in (('me', core_contracts.MATCH_MEMBER_SETTINGS), ('ae', core_contracts.CORE_MEMBER_SETTINGS)):
+            for i in range(3):
+                env = f.engine_env(engine, i)
+                self.assertEqual({k: env[k] for k in settings}, settings)
+                self.assertNotIn('MATCH_ENGINE_BOOK_CAPACITY', env)
+                assert_production_timeouts(env, f.allowed_env())
+                if engine == 'ae':
+                    self.assertTrue(env['CORE_AUTH_CREDENTIAL'].startswith(f'{42 + i}:REPLICA:'))
+                    self.assertTrue(env['AERON_DIR'])
+        env = f.projector_env()
+        self.assertEqual(env['PROJECTOR_CORE_ARCHIVE_CONTROL_STREAM_ID'], '10')
+        self.assertTrue(env['CORE_AUTH_CREDENTIAL'].startswith('2147483647:GATEWAY:'))
+
+    def test_a_required_timeout_passes_only_at_its_deploy_value(self):
+        f = self.fx(ext_manifest(self.dir), roles=())
+        with self.assertRaisesRegex(Violation, 'timeout setting'):
+            assert_production_timeouts(dict(f.engine_env('ae', 0), ENGINE_SHUTDOWN_TIMEOUT_MS='4001'), f.allowed_env())
 
 
 # ------------------------------------------------------------------ replace_slot, member-aware verify_funded, the AE wipe of a
