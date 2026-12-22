@@ -1437,7 +1437,7 @@ class ReplicaDrillRun(DrillRun):
         if name == 'REPLICA_BACKUP_QUERY_INTERVAL_MS':
             return 60000
         if name == 'REPLICA_BACKUP_COOLDOWN_MS':
-            return 12000                                 # REPLICA_MEMBER_BACKUP_WINDOW_MS 11000 + 1000
+            return 12000
         if name == 'SHADOW_REBOOTSTRAP_REPLAY_FAILURES':
             return 3
         return None
