@@ -1054,6 +1054,8 @@ except Exception as e:print(json.dumps({'status':0,'error':str(e)}))
                 'PROJECTOR_POSTGRES_USER': core_contracts.MONEY_PROJECTOR_LOGIN, 'PROJECTOR_POSTGRES_PASSWORD': 'synthetic-fixture-only',
                 'PROJECTOR_CORE_JOURNAL_ARCHIVES': ','.join(self.m['nodes'][f'ae{i}'] + ':' + str(19301 + 100 * i) for i in range(3)),
                 'PROJECTOR_LOCAL_HOST': self.m['nodes']['projector'], 'PROJECTOR_METRICS_PORT': str(self.m['ports']['projector_http']),
+                # the genesis of the core journal it follows, in decimal
+                'PROJECTOR_CORE_GENESIS_ID': str(int(self.genesis_id(self.life('core')), 16)),
                 **self.projector_driver_env()}
 
     def projector_driver_env(self):
