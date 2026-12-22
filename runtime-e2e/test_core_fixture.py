@@ -1805,6 +1805,16 @@ class ProjectorDriverFixtureTest(LifecycleBase):
                          'embedded')
         self.assertNotIn('PROJECTOR_DRIVER_MODE', self.fx(ext_manifest(self.dir), roles=()).projector_env())
 
+    def test_projector_is_bound_to_the_core_genesis(self):
+        f = self.fx(ext_manifest(self.dir), roles=())
+        env = f.projector_env()
+        self.assertEqual(env['PROJECTOR_CORE_GENESIS_ID'], str(int(core_contracts.derive_genesis_id(f.run_id), 16)))
+        assert_production_timeouts(env, f.allowed_env())
+        f.registry['lives'] = {'1': {'me': {}, 'core': {}}, '2': {'me': {}}}      # the core's life, not the match engine's
+        self.assertEqual(f.projector_env(), env)
+        f.registry['lives']['2']['core'] = {}
+        self.assertEqual(f.projector_env()['PROJECTOR_CORE_GENESIS_ID'], str(int(core_contracts.derive_genesis_id(f.run_id, 2), 16)))
+
     def test_external_projector_attaches_to_its_staged_aeronmd(self):
         f = self.fx(projector_manifest(self.dir), roles=())
         env = f.projector_env()
