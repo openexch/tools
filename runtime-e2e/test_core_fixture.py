@@ -206,6 +206,8 @@ class CredentialsTest(unittest.TestCase):
         self.assertEqual(ring.journal_reader_key_ids(), '113,151,152')
         # the market-data slot reads the journal archive on its own GATEWAY key
         self.assertEqual(KeyRing(marketdata=True).journal_reader_key_ids(), '113,131,151,152')
+        # the bridges' keys alone: neither the probe's nor the market-data slot's
+        self.assertEqual(KeyRing(marketdata=True).journal_bridge_key_ids(), '151,152')
         evidence = json.dumps(ring.evidence())
         for secret in ring.secrets():
             self.assertNotIn(secret, evidence)
@@ -488,11 +490,16 @@ class SlotEnvTest(unittest.TestCase):
                 self.assertIn(credential + '::users=*', env['ME_AUTH_KEYS'].split(';'))
                 readers = env['SETTLEMENT_JOURNAL_READER_KEY_IDS'].split(',')
                 self.assertEqual(readers, [str(f.keys.keys[(p, 'me')][0]) for p in ('probe-journal', 'bridge0', 'bridge1')])
+                bridges = env['SETTLEMENT_JOURNAL_BRIDGE_KEY_IDS'].split(',')
+                self.assertEqual(bridges, [f.slot_env(s)['ME_JOURNAL_READER_CREDENTIAL'].split(':')[0]
+                                           for s in ('bridge0', 'bridge1')])
+                self.assertLessEqual(set(bridges), set(readers))
                 for key_id in readers:
                     self.assertIn(f';{key_id}:GATEWAY:', ';' + env['ME_AUTH_KEYS'])
                 assert_production_timeouts(env, f.allowed_env())
         ae = f.engine_env('ae', 0)
-        for name in ('ME_AUTH_CREDENTIAL', 'SETTLEMENT_JOURNAL_READER_KEY_IDS', 'SETTLEMENT_JOURNAL_ARCHIVE_BIND'):
+        for name in ('ME_AUTH_CREDENTIAL', 'SETTLEMENT_JOURNAL_READER_KEY_IDS', 'SETTLEMENT_JOURNAL_BRIDGE_KEY_IDS',
+                     'SETTLEMENT_JOURNAL_ARCHIVE_BIND'):
             self.assertNotIn(name, ae)
 
     def test_journal_dump_presents_the_gateway_reader_key(self):
