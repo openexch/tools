@@ -88,8 +88,8 @@ SETTINGS = {"MONEY_CHECK_STABLE_RETRIES": 5, "MONEY_CHECK_STABLE_WAIT_MS": 1000}
 # money-schema.xml of openexch/core at this git blob. The tests read that file and compare its sha256, its version and
 # its enum names with these.
 MONEY_SCHEMA = {"repo": "openexch/core", "path": "core-common/src/main/resources/sbe/money-schema.xml",
-                "blob": "ccee8c9dd249f92899b9c3783a75992dc335317c",
-                "sha256": "5e3e59148ec72438805f6ae872315e4a1de49fe94da9c3a93e39425c18850a00", "version": 12}
+                "blob": "bb15912cc9578a740bc5cef56a4bd2459c21ad22",
+                "sha256": "0bf7ad749783c9b16fffc31ee1d68f33659046a1755bcc497149116558c4faf9", "version": 12}
 # What this checker serves and reads, as the package manifest states it (money_check.py --describe). A requires entry is
 # the inclusive range of versions of an interface the readers in this file accept.
 PROVIDES = {"market-catalog": 1}            # judges an installed catalog (money_catalog, CATALOG_COUNTERS)
