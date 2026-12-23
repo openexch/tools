@@ -2,11 +2,11 @@ package agents
 
 import (
 	"context"
-	"log"
 	"math/rand"
 	"time"
 
 	"github.com/openexch/tools/market-sim/dist"
+	"github.com/openexch/tools/market-sim/logline"
 	"github.com/openexch/tools/market-sim/oms"
 )
 
@@ -92,7 +92,7 @@ func (t *Taker) Tick(ctx context.Context, dt time.Duration) {
 	})
 	if err != nil {
 		t.Env.Stats.Errors.Add(1)
-		log.Printf("[taker %d %s] create: %v", t.Bot, t.Params.Symbol, err)
+		logline.Errorf("[taker %d %s] create: %v", t.Bot, t.Params.Symbol, err)
 		return
 	}
 	if !resp.Accepted {

@@ -22,9 +22,12 @@ import (
 
 	"github.com/openexch/tools/market-sim/accounts"
 	"github.com/openexch/tools/market-sim/oms"
+
+	"github.com/openexch/tools/market-sim/logline"
 )
 
 func main() {
+	logline.Setup()
 	cfg := DefaultConfig()
 	mode := flag.String("mode", "run", "run | seed | once (seed: fund bots and exit; once: single order round-trip check)")
 	flag.StringVar(&cfg.GatewayURL, "gateway-url", envOr("GATEWAY_URL", cfg.GatewayURL), "oe-gateway REST base URL (scheme://host:port; requests go to <url>/api/v2/...)")
@@ -119,14 +122,14 @@ func main() {
 	// /status first: it gives the idempotency window the keyed resends and
 	// the counters are bounded by.
 	if err := awaitReady(ctx, client, *bootWait); err != nil {
-		log.Fatalf("gateway %s: %v", cfg.GatewayURL, err)
+		logline.Fatalf("gateway %s: %v", cfg.GatewayURL, err)
 	}
 	window := cfg.KeyedWindow
 	if window <= 0 {
 		window = client.IdempotencyWindow()
 	}
 	if window <= 0 {
-		log.Fatal("the gateway's /status gave no idempotencyWindowMs: set -keyed-window")
+		logline.Fatalf("the gateway's /status gave no idempotencyWindowMs: set -keyed-window")
 	}
 	client.Keyed = oms.NewKeyedCounter(window, cfg.KeyedWindowsKept)
 	log.Printf("[main] gateway %s auth=%s idempotencyWindow=%s keyedWindow=%s keyedCancels=%v",
@@ -138,7 +141,7 @@ func main() {
 	// seed-only, the one-shot canary and the periodic refill in run mode.
 	if *mode != "seed" && !cfg.InstalledCatalog {
 		if err := checkMarkets(ctx, &cfg, client); err != nil {
-			log.Fatalf("markets: %v", err)
+			logline.Fatalf("markets: %v", err)
 		}
 	}
 
@@ -146,22 +149,22 @@ func main() {
 	case "seed":
 		if err := seed(ctx, &cfg, client); err != nil {
 			statsDone()
-			log.Fatalf("seed failed: %v", err)
+			logline.Fatalf("seed failed: %v", err)
 		}
 	case "once":
 		if err := onceCheck(ctx, &cfg, client); err != nil {
 			statsDone()
-			log.Fatalf("once check FAILED: %v", err)
+			logline.Fatalf("once check FAILED: %v", err)
 		}
 		log.Print("once check OK")
 	case "run":
 		hOpts := HealthOpts{Addr: *healthAddr, CORSOrigin: *corsOrigin, PublicURL: *publicURL, EdgeWSURL: *edgeWS}
 		if err := run(ctx, &cfg, client, *source, *binanceURL, *globalOps, hOpts, *anchorFile); err != nil {
 			statsDone()
-			log.Fatalf("run failed: %v", err)
+			logline.Fatalf("run failed: %v", err)
 		}
 	default:
-		fmt.Fprintf(os.Stderr, "unknown mode %q\n", *mode)
+		logline.Plainf(logline.Error, "unknown mode %q", *mode)
 		os.Exit(2)
 	}
 }
@@ -187,7 +190,7 @@ func awaitReady(ctx context.Context, client *oms.Client, wait time.Duration) err
 		if ctx.Err() != nil || time.Now().After(deadline) {
 			return fmt.Errorf("not ready after %s: %w", wait, err)
 		}
-		log.Printf("[main] waiting for the gateway: %v", err)
+		logline.Warnf("[main] waiting for the gateway: %v", err)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -253,7 +256,7 @@ func keyedStats(ctx context.Context, k *oms.KeyedCounter, file string, every tim
 		log.Printf("[keyed] %s", s.Line())
 		if file != "" {
 			if err := s.WriteFile(file); err != nil {
-				log.Printf("[keyed] write %s: %v", file, err)
+				logline.Errorf("[keyed] write %s: %v", file, err)
 			}
 		}
 	}
@@ -317,7 +320,7 @@ func checkMarkets(ctx context.Context, cfg *Config, client *oms.Client) error {
 			problems = append(problems, fmt.Sprintf("market %d (%s) tick is %s in the core, %s here", m.ID, m.Symbol, core.TickSize, m.Tick))
 		}
 		if core.MinPrice > 0 && m.BandLo < core.MinPrice || core.MaxPrice > 0 && m.BandHi > core.MaxPrice {
-			log.Printf("[markets] %s band %s..%s is outside the core's %s..%s", m.Symbol, m.BandLo, m.BandHi, core.MinPrice, core.MaxPrice)
+			logline.Warnf("[markets] %s band %s..%s is outside the core's %s..%s", m.Symbol, m.BandLo, m.BandHi, core.MinPrice, core.MaxPrice)
 		}
 	}
 	if len(problems) > 0 {
@@ -388,7 +391,7 @@ func seed(ctx context.Context, cfg *Config, client *oms.Client) error {
 			return fmt.Errorf("seeding bots: %w (after %d attempts)", err, maxAttempts)
 		}
 		backoff := time.Duration(attempt) * time.Second
-		log.Printf("[seed] attempt %d/%d failed (%v); retrying in %s", attempt, maxAttempts, err, backoff)
+		logline.Warnf("[seed] attempt %d/%d failed (%v); retrying in %s", attempt, maxAttempts, err, backoff)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()

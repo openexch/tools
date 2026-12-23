@@ -7,6 +7,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/openexch/tools/market-sim/logline"
 )
 
 // Router owns the per-market anchor price. While the live source is active the
@@ -209,7 +211,7 @@ func (r *Router) release(force bool) bool {
 			return false
 		}
 		sort.Strings(missing)
-		log.Printf("[refprice] no live price within %s for %v: starting from the last known price", r.Grace, missing)
+		logline.Warnf("[refprice] no live price within %s for %v: starting from the last known price", r.Grace, missing)
 	}
 	r.released = true
 	for _, w := range r.walks {
@@ -255,7 +257,7 @@ func (r *Router) SetAnchor(symbol string, anchor float64) {
 		return
 	}
 	if !(anchor >= s.bandLo && anchor <= s.bandHi) {
-		log.Printf("[refprice] %s: restored price %g is outside %g..%g, ignored", symbol, anchor, s.bandLo, s.bandHi)
+		logline.Warnf("[refprice] %s: restored price %g is outside %g..%g, ignored", symbol, anchor, s.bandLo, s.bandHi)
 		return
 	}
 	s.Anchor, s.restored = anchor, true
@@ -401,7 +403,7 @@ func (r *Router) follow(s *MarketState) {
 	if outside := s.live < s.bandLo || s.live > s.bandHi; outside != s.OutOfBand {
 		s.OutOfBand = outside
 		if outside {
-			log.Printf("[refprice] %s: live price %g is outside %g..%g, new orders paused", s.Symbol, s.live, s.bandLo, s.bandHi)
+			logline.Warnf("[refprice] %s: live price %g is outside %g..%g, new orders paused", s.Symbol, s.live, s.bandLo, s.bandHi)
 		} else {
 			log.Printf("[refprice] %s: live price %g is back inside the band margin, orders resume", s.Symbol, s.live)
 		}
@@ -468,7 +470,7 @@ func (r *Router) checkFailover() {
 		// grace covers the connect window before the first message.
 		if !liveHealthy && time.Now().After(r.graceUntil) {
 			r.activate(fbName)
-			log.Printf("[refprice] live source unhealthy -> failover to %s", fbName)
+			logline.Warnf("[refprice] live source unhealthy -> failover to %s", fbName)
 		}
 	case fbName:
 		if liveHealthy && time.Since(r.healthySince) >= r.RecoverAfter {

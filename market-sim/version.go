@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"os"
+
+	"github.com/openexch/tools/market-sim/logline"
 )
 
 // sourceSha is the tools commit this binary was built from, set at link time:
@@ -25,7 +27,7 @@ func printVersion() {
 // refuseConfig names the setting (its environment key, or its flag where it has none) and exits 78, before anything
 // is sent to the gateway.
 func refuseConfig(key, format string, args ...any) {
-	fmt.Fprintf(os.Stderr, "market-sim config: %s: %s\n", key, fmt.Sprintf(format, args...))
-	fmt.Fprintln(os.Stderr, "market-sim: refusing to start: configuration problem (exit 78)")
+	logline.Plainf(logline.Error, "market-sim config: %s: %s", key, fmt.Sprintf(format, args...))
+	logline.Plainf(logline.Error, "market-sim: refusing to start: configuration problem (exit %d)", exitConfig)
 	os.Exit(exitConfig)
 }

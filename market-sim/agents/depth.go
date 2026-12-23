@@ -2,12 +2,12 @@ package agents
 
 import (
 	"context"
-	"log"
 	"math/rand"
 	"sort"
 	"time"
 
 	"github.com/openexch/tools/market-sim/dist"
+	"github.com/openexch/tools/market-sim/logline"
 	"github.com/openexch/tools/market-sim/oms"
 )
 
@@ -232,7 +232,7 @@ func (d *Depth) place(ctx context.Context, center, step oms.Money, off int) bool
 	})
 	if err != nil {
 		d.Env.Stats.Errors.Add(1)
-		log.Printf("[depth %d %s] create: %v", d.Bot, d.Params.Symbol, err)
+		logline.Errorf("[depth %d %s] create: %v", d.Bot, d.Params.Symbol, err)
 		return false
 	}
 	if !resp.Accepted {

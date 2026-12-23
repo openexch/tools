@@ -2,11 +2,11 @@ package agents
 
 import (
 	"context"
-	"log"
 	"math/rand"
 	"time"
 
 	"github.com/openexch/tools/market-sim/dist"
+	"github.com/openexch/tools/market-sim/logline"
 	"github.com/openexch/tools/market-sim/oms"
 )
 
@@ -79,7 +79,7 @@ func (n *Noise) place(ctx context.Context) {
 	})
 	if err != nil {
 		n.Env.Stats.Errors.Add(1)
-		log.Printf("[noise %d %s] create: %v", n.Bot, n.Params.Symbol, err)
+		logline.Errorf("[noise %d %s] create: %v", n.Bot, n.Params.Symbol, err)
 		return
 	}
 	if !resp.Accepted {
