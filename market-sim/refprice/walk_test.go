@@ -107,13 +107,17 @@ func TestFallbackStaysInsideTheBandMargin(t *testing.T) {
 		r, elapse := newWalkRouter(0.00017, walkBand("BTC-USD", "BTC", start))
 		r.release(false)
 		touched := false
-		elapse(2*time.Hour, func() {
-			a := r.statuses["BTC-USD"].Anchor
-			if a < 1150-1e-6 || a > 850000+1e-6 {
-				t.Fatalf("price %g is outside 1150..850000", a)
-			}
-			touched = touched || a < 1150+1e-6 || a > 850000-1e-6
-		})
+		// The walk is random: a few in a thousand stay away from the
+		// edge for two hours, so it goes on until it has met it.
+		for round := 0; round < 50 && !touched; round++ {
+			elapse(2*time.Hour, func() {
+				a := r.statuses["BTC-USD"].Anchor
+				if a < 1150-1e-6 || a > 850000+1e-6 {
+					t.Fatalf("price %g is outside 1150..850000", a)
+				}
+				touched = touched || a < 1150+1e-6 || a > 850000-1e-6
+			})
+		}
 		if !touched {
 			t.Errorf("the walk from %g never met the edge: nothing was tested", start)
 		}
