@@ -3,12 +3,13 @@ package oms
 import (
 	"context"
 	"encoding/json"
-	"log"
 	"net/http"
 	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/openexch/tools/market-sim/logline"
 )
 
 // UserWS follows one bot user's order events over the gateway user stream
@@ -69,7 +70,7 @@ func (u *UserWS) run(ctx context.Context) {
 			return
 		}
 		if err := u.session(ctx); err != nil && ctx.Err() == nil {
-			log.Printf("[userws %d] session: %v, reconnecting in %s", u.userID, err, wait)
+			logline.Warnf("[userws %d] session: %v, reconnecting in %s", u.userID, err, wait)
 		}
 		select {
 		case <-ctx.Done():
@@ -125,9 +126,9 @@ func (u *UserWS) handle(data []byte) (OrderResponse, bool) {
 			return o, true
 		}
 	case "resync":
-		log.Printf("[userws %d] resync %s: open orders re-sent as a snapshot; reconcile covers the gap", u.userID, f.Reason)
+		logline.Warnf("[userws %d] resync %s: open orders re-sent as a snapshot; reconcile covers the gap", u.userID, f.Reason)
 	case "error":
-		log.Printf("[userws %d] stream error %s: %s", u.userID, f.Code, f.Error)
+		logline.Errorf("[userws %d] stream error %s: %s", u.userID, f.Code, f.Error)
 	}
 	return OrderResponse{}, false
 }

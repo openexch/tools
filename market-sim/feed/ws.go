@@ -4,11 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/openexch/tools/market-sim/logline"
 )
 
 // Client maintains one WS connection per market (a connection holds one
@@ -77,7 +78,7 @@ func (c *Client) marketLoop(ctx context.Context, marketID int) {
 		default:
 		}
 		if err := c.session(ctx, marketID, b); err != nil && ctx.Err() == nil {
-			log.Printf("[feed] market %d session error: %v, reconnecting in 2s", marketID, err)
+			logline.Warnf("[feed] market %d session error: %v, reconnecting in 2s", marketID, err)
 		}
 		select {
 		case <-ctx.Done():

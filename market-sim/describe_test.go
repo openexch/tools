@@ -84,11 +84,15 @@ func envKeysInSource(t *testing.T) []string {
 	return keys
 }
 
-// envOr is the only reader of the environment, so the keys it records are every key the program accepts.
+// envOr is the only reader of the environment, so the keys it records are every key the program accepts. The one
+// exception is no setting: systemd sets JOURNAL_STREAM, and logline reads it to know whether stderr is the journal.
 func TestTheEnvironmentIsReadOnlyThroughEnvOr(t *testing.T) {
 	read := regexp.MustCompile(`os\.(Getenv|LookupEnv|Environ)\(`)
 	var where []string
 	for path, src := range sources(t) {
+		if path == "logline/logline.go" {
+			src = strings.Replace(src, `os.Getenv("JOURNAL_STREAM")`, "", 1)
+		}
 		for range read.FindAllString(src, -1) {
 			where = append(where, path)
 		}

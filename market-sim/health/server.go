@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/openexch/tools/market-sim/agents"
+	"github.com/openexch/tools/market-sim/logline"
 	"github.com/openexch/tools/market-sim/refprice"
 )
 
@@ -50,7 +51,7 @@ func (s *Server) Start() *http.Server {
 	srv := &http.Server{Addr: s.Addr, Handler: mux}
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Printf("[health] server error: %v", err)
+			logline.Errorf("[health] server error: %v", err)
 		}
 	}()
 	log.Printf("[health] serving on %s", s.Addr)

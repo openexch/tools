@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/openexch/tools/market-sim/dist"
+	"github.com/openexch/tools/market-sim/logline"
 	"github.com/openexch/tools/market-sim/oms"
 )
 
@@ -113,7 +114,7 @@ func (m *Maker) Step(ctx context.Context) {
 		}
 		if err := m.Env.Client.CancelOrder(ctx, m.Bot, id); err != nil && !isGone(err) {
 			m.Env.Stats.Errors.Add(1)
-			log.Printf("[maker %d %s] cancel %s: %v", m.Bot, m.Params.Symbol, id, err)
+			logline.Errorf("[maker %d %s] cancel %s: %v", m.Bot, m.Params.Symbol, id, err)
 			continue
 		}
 		// Cancelled: or 404: already filled/terminal, equally gone.
@@ -187,7 +188,7 @@ func (m *Maker) place(ctx context.Context, side string, center, step oms.Money) 
 	resp, err := m.Env.Client.CreateOrder(ctx, req)
 	if err != nil {
 		m.Env.Stats.Errors.Add(1)
-		log.Printf("[maker %d %s] create: %v", m.Bot, m.Params.Symbol, err)
+		logline.Errorf("[maker %d %s] create: %v", m.Bot, m.Params.Symbol, err)
 		return false
 	}
 	if !resp.Accepted {
@@ -232,7 +233,7 @@ func (m *Maker) Reconcile(ctx context.Context) {
 	active, err := m.Env.Client.ActiveOrders(ctx, m.Bot)
 	if err != nil {
 		m.Env.Stats.Errors.Add(1)
-		log.Printf("[maker %d %s] reconcile list: %v", m.Bot, m.Params.Symbol, err)
+		logline.Errorf("[maker %d %s] reconcile list: %v", m.Bot, m.Params.Symbol, err)
 		return
 	}
 	server := map[string]bool{}

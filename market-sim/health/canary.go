@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"sync/atomic"
 	"time"
 
+	"github.com/openexch/tools/market-sim/logline"
 	"github.com/openexch/tools/market-sim/oms"
 	"github.com/openexch/tools/market-sim/refprice"
 )
@@ -58,7 +58,7 @@ func (c *Canary) Run(ctx context.Context) {
 			ok, detail := c.cycle(ctx)
 			c.Registry.Set("canary_order_roundtrip", ok, detail, true)
 			if !ok {
-				log.Printf("[canary] FAILED: %s", detail)
+				logline.Errorf("[canary] FAILED: %s", detail)
 			}
 		}
 	}

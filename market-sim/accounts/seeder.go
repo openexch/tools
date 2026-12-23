@@ -25,6 +25,8 @@ import (
 	"time"
 
 	"github.com/openexch/tools/market-sim/oms"
+
+	"github.com/openexch/tools/market-sim/logline"
 )
 
 // DefaultWorkers is the number of users funded at once when Seeder.Workers is
@@ -335,7 +337,7 @@ func (s *Seeder) settle(ctx context.Context, p *pacer, userID int64, assetID int
 			// decided long ago: the balance read shows whether it applied
 			log.Printf("[accounts] bot %d: unknown deposit %s of asset %d is past its window; the balance decides", userID, d.amount, assetID)
 		case unknown || !decidedNot(err):
-			log.Printf("[accounts] bot %d: deposit %s of asset %d still unknown: %v", userID, d.amount, assetID, err)
+			logline.Warnf("[accounts] bot %d: deposit %s of asset %d still unknown: %v", userID, d.amount, assetID, err)
 			keep = append(keep, d)
 		default:
 			log.Printf("[accounts] bot %d: unknown deposit %s of asset %d decided: %v", userID, d.amount, assetID, err)

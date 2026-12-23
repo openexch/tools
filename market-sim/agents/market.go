@@ -5,7 +5,6 @@
 package agents
 
 import (
-	"log"
 	"math"
 	"sync"
 	"time"
@@ -13,6 +12,8 @@ import (
 	"github.com/openexch/tools/market-sim/feed"
 	"github.com/openexch/tools/market-sim/oms"
 	"github.com/openexch/tools/market-sim/refprice"
+
+	"github.com/openexch/tools/market-sim/logline"
 )
 
 // MarketParams is the per-market slice of config the agents need (mirrors
@@ -90,7 +91,7 @@ func (h *MarketHealth) PauseFor(d time.Duration, reason string) {
 	if until.After(h.pausedUntil) {
 		h.pausedUntil = until
 		h.reason = reason
-		log.Printf("[health %s] pausing new flow for %s: %s", h.Symbol, d, reason)
+		logline.Warnf("[health %s] pausing new flow for %s: %s", h.Symbol, d, reason)
 	}
 }
 

@@ -3,7 +3,7 @@ package refprice
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"fmt"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -94,16 +94,17 @@ func (b *BinanceSource) Start() {
 			symbols[m.BinanceSym] = append(symbols[m.BinanceSym], m.Symbol)
 		}
 	}
+	outage := newOutageLog(b.Name(), 2*len(symbols))
 	for bin, sims := range symbols {
 		bin, sims := bin, sims
 		b.wg.Add(2)
 		go func() {
 			defer b.wg.Done()
-			b.streamLoop(ctx, sims, bin+"@bookTicker", b.handleBookTicker)
+			b.streamLoop(ctx, outage, sims, bin+"@bookTicker", b.handleBookTicker)
 		}()
 		go func() {
 			defer b.wg.Done()
-			b.streamLoop(ctx, sims, bin+"@trade", b.handleTrade)
+			b.streamLoop(ctx, outage, sims, bin+"@trade", b.handleTrade)
 		}()
 	}
 }
@@ -120,7 +121,7 @@ func (b *BinanceSource) Stop() {
 	}
 }
 
-func (b *BinanceSource) streamLoop(ctx context.Context, sims []string, stream string, handle func([]string, []byte)) {
+func (b *BinanceSource) streamLoop(ctx context.Context, outage *outageLog, sims []string, stream string, handle func([]string, []byte)) {
 	url := b.baseURL + "/" + stream
 	for {
 		select {
@@ -130,7 +131,9 @@ func (b *BinanceSource) streamLoop(ctx context.Context, sims []string, stream st
 		}
 		conn, _, err := websocket.DefaultDialer.DialContext(ctx, url, nil)
 		if err != nil {
-			log.Printf("[refprice/binance] %s dial error: %v, retrying in 5s", stream, err)
+			if ctx.Err() == nil {
+				outage.failed(stream, fmt.Errorf("dial error: %w", err))
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -138,8 +141,7 @@ func (b *BinanceSource) streamLoop(ctx context.Context, sims []string, stream st
 			}
 			continue
 		}
-		log.Printf("[refprice/binance] connected: %s", stream)
-		for {
+		for delivers := false; ; {
 			select {
 			case <-ctx.Done():
 				conn.Close()
@@ -149,9 +151,13 @@ func (b *BinanceSource) streamLoop(ctx context.Context, sims []string, stream st
 			conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 			_, msg, err := conn.ReadMessage()
 			if err != nil {
-				log.Printf("[refprice/binance] %s read error: %v, reconnecting", stream, err)
+				outage.failed(stream, fmt.Errorf("read error: %w", err))
 				conn.Close()
 				break
+			}
+			if !delivers {
+				delivers = true
+				outage.delivered(stream)
 			}
 			handle(sims, msg)
 		}

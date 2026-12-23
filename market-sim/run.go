@@ -12,6 +12,7 @@ import (
 	"github.com/openexch/tools/market-sim/agents"
 	"github.com/openexch/tools/market-sim/feed"
 	"github.com/openexch/tools/market-sim/health"
+	"github.com/openexch/tools/market-sim/logline"
 	"github.com/openexch/tools/market-sim/oms"
 	"github.com/openexch/tools/market-sim/refprice"
 )
@@ -480,7 +481,7 @@ func run(ctx context.Context, cfg *Config, client *oms.Client, source, binanceUR
 				return
 			case <-reseed.C:
 				if err := seed(ctx, cfg, client); err != nil && ctx.Err() == nil {
-					log.Printf("[run] re-seed: %v", err)
+					logline.Errorf("[run] re-seed: %v", err)
 				}
 			}
 		}
