@@ -139,14 +139,14 @@ The market feed speaks the viewer protocol: one connection per market, one `subs
 - The sim sends no `clientOrderId`. The maker's orphan sweep cancels any order on its market it does not track, which is safe only because each bot user belongs to the sim alone.
 - The user stream delivers only live `order` frames to the agents. The rows of an orders snapshot (sent on subscribe and after a `resync`) move only the resume position; after a resync an agent learns its open orders from its periodic reconcile read (`GET /api/v2/orders`).
 - At start the sim refuses to run if a configured market id, symbol or tick differs from `GET /api/v2/markets`. Band, tick and lot per market live in `DefaultMarkets` in `config.go`.
-- Bot population: user ids from 900001 (10 per market by default, 900001 to 900070 for the seven markets) and the canary bot 900999, disjoint from dev and test user ranges. The stabilizer agent (900900 and up) is disabled by default in `config.go`. Overlapping ids are refused at start.
+- Bot population: user ids from 900001 (10 per market by default, 900001 to 900070 for the seven markets) and the canary bot 900999, disjoint from dev and test user ranges. Overlapping ids are refused at start.
 
 ## Packages
 
 | Package | Purpose |
 |---|---|
 | `oms` | Typed client for the gateway v2 REST API and user stream, API keys, idempotency keys and keyed counters, the fixed-point `Money` type |
-| `agents` | Maker, taker, noise, depth and stabilizer agents, rate limiting, scheduling |
+| `agents` | Maker, taker, noise and depth agents, rate limiting, scheduling |
 | `dist` | Order-flow distributions |
 | `refprice` | Reference-price sources: Binance WebSocket, GBM fallback, failover router |
 | `feed` | Market-data WebSocket reader and local book |

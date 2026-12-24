@@ -347,20 +347,6 @@ func seed(ctx context.Context, cfg *Config, client *oms.Client) error {
 			})
 		}
 	}
-	// The per-market stabilizer is the liquidity backstop: fund it well above
-	// every other bot (both sides) so it can always quote the missing side.
-	if cfg.StabilizerEnabled {
-		mult := cfg.StabilizerFundMult
-		if mult < 1 {
-			mult = 1
-		}
-		for i, m := range cfg.Markets {
-			targets = append(targets, accounts.Target{
-				UserID: cfg.StabilizerBot(i), USDAsset: m.QuoteAssetID, USD: cfg.USDFloat * oms.Money(mult),
-				BaseAsset: m.BaseAssetID, BaseFloat: m.BaseFloat * oms.Money(mult),
-			})
-		}
-	}
 	// The canary places bids and needs only its market's quote asset.
 	targets = append(targets, accounts.Target{UserID: cfg.CanaryBot, USDAsset: cfg.CanaryMarket().QuoteAssetID, USD: cfg.USDFloat})
 	s := &accounts.Seeder{Client: client, FaucetMax: cfg.FaucetMax, Workers: cfg.SeedWorkers, FaucetInterval: cfg.FaucetInterval}

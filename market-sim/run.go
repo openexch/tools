@@ -131,12 +131,6 @@ func newPopulation(cfg *Config, i int, env agents.Env) *agents.Scheduler {
 	for _, bot := range next(noisePerMarket) {
 		s.Noise = append(s.Noise, agents.NewNoise(bot, params, env))
 	}
-	// The liquidity backstop: one privileged bot per market that wakes only
-	// when the book goes one-sided or crossed (e.g. after a regime dump) and
-	// otherwise stays dormant.
-	if cfg.StabilizerEnabled {
-		s.Stabilizer = agents.NewStabilizer(cfg.StabilizerBot(i), params, env)
-	}
 	return s
 }
 
@@ -385,9 +379,6 @@ func run(ctx context.Context, cfg *Config, client *oms.Client, source, binanceUR
 		}
 		for _, d := range s.Depth {
 			quoting = append(quoting, d.Bot)
-		}
-		if s.Stabilizer != nil {
-			quoting = append(quoting, s.Stabilizer.Bot)
 		}
 		for _, bot := range quoting {
 			if f := follow(bot, s); f != nil {

@@ -111,13 +111,6 @@ type Config struct {
 	BotsPerMarket    int   // makers+takers+noise share this pool per market
 	CanaryBot        int64
 
-	// Stabilizer is the per-market liquidity backstop (one bot per market at
-	// StabilizerBase+i). Privileged-funded (StabilizerFundMult x the normal
-	// float) so it can always quote the missing side.
-	StabilizerEnabled  bool
-	StabilizerBase     int64
-	StabilizerFundMult int64
-
 	// USDFloat is the quote funding target per bot, in its own market's quote
 	// (USD or USDT); the base side is the per-market BaseFloat.
 	USDFloat oms.Money
@@ -147,10 +140,6 @@ func DefaultConfig() Config {
 		BotBase:       900001,
 		BotsPerMarket: 10,
 		CanaryBot:     900999,
-
-		StabilizerEnabled:  false,  // DISABLED 2026-07-15: pro-cyclical clearStale crashed BTC to the band floor in a downmove; needs redesign before re-enabling
-		StabilizerBase:     900900, // one per market: 900900..; clear of the 900001-900070 pool and the 900999 canary
-		StabilizerFundMult: 50,
 
 		USDFloat:      oms.MustMoney("1000000"),
 		BandMarginPct: 15,
@@ -195,9 +184,6 @@ func (c *Config) Bots(i int) []int64 {
 	return out
 }
 
-// StabilizerBot returns the backstop bot userId for market index i (0-based).
-func (c *Config) StabilizerBot(i int) int64 { return c.StabilizerBase + int64(i) }
-
 // AllBots returns every trading bot (excluding the canary).
 func (c *Config) AllBots() []int64 {
 	var out []int64
@@ -216,21 +202,15 @@ func (c *Config) checkUsers() error {
 	seen := map[int64]bool{}
 	for _, u := range c.Users() {
 		if seen[u] {
-			return fmt.Errorf("user %d is assigned twice (bots, stabilizers and the canary must not overlap)", u)
+			return fmt.Errorf("user %d is assigned twice (bots and the canary must not overlap)", u)
 		}
 		seen[u] = true
 	}
 	return nil
 }
 
-// Users returns every bot user this configuration drives: the trading bots,
-// the stabilizers when enabled, and the canary.
+// Users returns every bot user this configuration drives: the trading bots
+// and the canary.
 func (c *Config) Users() []int64 {
-	out := c.AllBots()
-	if c.StabilizerEnabled {
-		for i := range c.Markets {
-			out = append(out, c.StabilizerBot(i))
-		}
-	}
-	return append(out, c.CanaryBot)
+	return append(c.AllBots(), c.CanaryBot)
 }
