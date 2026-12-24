@@ -12,7 +12,6 @@ import (
 	"github.com/openexch/tools/market-sim/agents"
 	"github.com/openexch/tools/market-sim/feed"
 	"github.com/openexch/tools/market-sim/health"
-	"github.com/openexch/tools/market-sim/logline"
 	"github.com/openexch/tools/market-sim/oms"
 	"github.com/openexch/tools/market-sim/refprice"
 )
@@ -29,9 +28,10 @@ func pump(in <-chan oms.OrderResponse, out chan<- oms.OrderResponse) {
 }
 
 // passiveChecks derives health from the flow the agents already generate:
-// gateway readiness (/api/v2/status), market-data freshness, and recent fills.
+// gateway readiness (/api/v2/status), market-data freshness, recent fills and
+// the outcome of the last funding pass.
 func passiveChecks(ctx context.Context, cfg *Config, client *oms.Client, feedClient *feed.Client,
-	stats *agents.Stats, registry *health.Registry) {
+	stats *agents.Stats, funding *fundingState, registry *health.Registry) {
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	lastFills := stats.Fills.Load()
@@ -63,6 +63,9 @@ func passiveChecks(ctx context.Context, cfg *Config, client *oms.Client, feedCli
 			quiet := time.Since(lastFillAt)
 			registry.Set("fills_recent", quiet < 5*time.Minute,
 				fmt.Sprintf("last fill %s ago", quiet.Truncate(time.Second)), true)
+
+			ok, detail = funding.state(time.Now())
+			registry.Set("bot_funding", ok, detail, true)
 
 			// Book depth floor: the gateway broadcasts up to 20 levels per
 			// side; the depth keeper's job is to keep that view full. Warmup
@@ -304,6 +307,8 @@ func run(ctx context.Context, cfg *Config, client *oms.Client, source, binanceUR
 	if err := seed(ctx, cfg, client); err != nil {
 		return fmt.Errorf("seeding bots: %w", err)
 	}
+	funding := &fundingState{}
+	funding.record(nil, time.Now())
 
 	// Reference price: the live Binance mid, GBM fallback, inside the band.
 	var binMkts []refprice.BinanceMarket
@@ -418,7 +423,7 @@ func run(ctx context.Context, cfg *Config, client *oms.Client, source, binanceUR
 		cors := &health.CORSProbe{Registry: registry, Origin: hOpts.CORSOrigin, Targets: targets}
 		go cors.Run(ctx)
 
-		go passiveChecks(ctx, cfg, client, feedClient, stats, registry)
+		go passiveChecks(ctx, cfg, client, feedClient, stats, funding, registry)
 
 		// Watch the PUBLIC viewer path with its own feed client,
 		// subscribed to the first market only: one edge connection suffices
@@ -472,20 +477,9 @@ func run(ctx context.Context, cfg *Config, client *oms.Client, source, binanceUR
 	// shortfall-only (top-up below 90% of target), so a healthy population
 	// is a no-op while a pump that drained the sell-side depth bot gets its
 	// float restored within minutes (top-ups are logged and counted).
-	go func() {
-		reseed := time.NewTicker(3 * time.Minute)
-		defer reseed.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-reseed.C:
-				if err := seed(ctx, cfg, client); err != nil && ctx.Err() == nil {
-					logline.Errorf("[run] re-seed: %v", err)
-				}
-			}
-		}
-	}()
+	reseedTick := time.NewTicker(reseedEvery)
+	defer reseedTick.Stop()
+	go reseed(ctx, reseedTick.C, func(ctx context.Context) error { return seed(ctx, cfg, client) }, funding)
 
 	report := time.NewTicker(30 * time.Second)
 	defer report.Stop()
