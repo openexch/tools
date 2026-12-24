@@ -816,6 +816,79 @@ class CatalogConservation(unittest.TestCase):
                 history(invalid)
 
 
+class MarketListing(unittest.TestCase):
+    """A market listed on a running core: one money journal row of movement type 5 with no asset and no amount, and the
+    catalog's asset count raised in the same transaction. The check's own statement runs on an in-memory database, so a
+    filter dropped from it fails here."""
+
+    def setUp(self):
+        import sqlite3
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.executescript(f"""
+CREATE TABLE money_journal (journal_seq INTEGER PRIMARY KEY, movement_type INTEGER NOT NULL, asset_id INTEGER, amount INTEGER);
+CREATE TABLE money_catalog (genesis_id INTEGER, asset_count INTEGER);
+CREATE TABLE money_journal_pruned (through_seq INTEGER, totals_unknown_through INTEGER);
+CREATE TABLE money_journal_pruned_totals (movement_type INTEGER, asset_id INTEGER, amount INTEGER, movements INTEGER);
+INSERT INTO money_catalog VALUES (71, 2);
+INSERT INTO money_journal_pruned VALUES (0, 0);
+INSERT INTO money_journal VALUES (1, 2, 0, {1005 * M}), (2, 2, 1, {10 * M}), (3, 3, 0, {5 * M});""")
+
+    def list_market(self, seq=4):
+        self.db.execute("INSERT INTO money_journal VALUES (?, 5, NULL, NULL)", (seq,))
+
+    def history(self):
+        def run(argv, **kw):
+            if "to_regclass" in argv[-1]:
+                return Proc(0, "3\n")
+            return Proc(0, "".join(",".join("" if v is None else str(v) for v in row) + "\n"
+                                   for row in self.db.execute(argv[-1])))
+        return core_expected.funding_from_history("dsn", run=run)
+
+    def conservation(self, *core_assets, head=4):
+        """The sweep against one member per given core_catalog_assets."""
+        counters = {f"m{i}": dict(COUNTERS()["m0"], core_member_id=i, core_journal_seq=head, core_catalog_genesis_id=71,
+                                  core_catalog_assets=n, core_money_journal_enabled=1)
+                    for i, n in enumerate(core_assets)}
+        result, code, _ = sweep(FakeCore([CLEAN]), funding=self.history, counters_source=lambda: counters)
+        return result, code
+
+    def test_the_listing_row_keeps_the_history_contiguous_and_enters_no_sum(self):
+        sums = ({0: 1005 * M, 1: 10 * M}, {0: 5 * M})
+        self.assertEqual(self.history(), (*sums, 3, None, (71, 2)))
+        self.list_market()
+        self.assertEqual(self.history(), (*sums, 4, None, (71, 2)))
+        # between other movements, and above a retention mark
+        self.db.execute(f"INSERT INTO money_journal VALUES (5, 2, 1, {M})")
+        self.assertEqual(self.history(), ({0: 1005 * M, 1: 11 * M}, {0: 5 * M}, 5, None, (71, 2)))
+        self.db.executescript(f"""DELETE FROM money_journal WHERE journal_seq <= 4; UPDATE money_journal_pruned SET through_seq = 4;
+INSERT INTO money_journal_pruned_totals VALUES (2, 0, {1005 * M}, 1), (2, 1, {10 * M}, 1), (3, 0, {5 * M}, 1);""")
+        self.assertEqual(self.history(), ({0: 1005 * M, 1: 11 * M}, {0: 5 * M}, 5,
+                                          {"through_seq": 4, "movements": 3, "totals_unknown_through": 0}, (71, 2)))
+
+    def test_a_missing_listing_row_is_a_hole(self):
+        self.db.execute(f"INSERT INTO money_journal VALUES (5, 2, 1, {M})")
+        with self.assertRaisesRegex(core_expected.OperationalError, "not contiguous"):
+            self.history()
+
+    def test_conservation_is_ok_after_a_listing_with_an_asset_nobody_holds(self):
+        self.list_market()
+        self.db.execute("UPDATE money_catalog SET asset_count = 3")
+        result, code = self.conservation(3, 3, 3)
+        self.assertEqual((code, result["status"]), (0, "OK"), json.dumps(result["checks"]))
+        self.assertEqual(result["per_asset"][2], {"assetId": 2, "total": 0, "deposits": 0, "withdrawals": 0})
+
+    def test_a_listing_seen_on_one_side_only_is_indeterminate(self):
+        def not_judged(*core_assets, head=4):
+            result, code = self.conservation(*core_assets, head=head)
+            self.assertEqual((code, result["status"]), (4, "INDETERMINATE"), json.dumps(result["checks"]))
+        not_judged(3, 3, 3)             # the core listed it, its row is not projected yet
+        self.list_market()
+        self.db.execute("UPDATE money_catalog SET asset_count = 3")
+        not_judged(2, 2, 2, head=3)     # the history has it, no member's metrics show it yet
+        not_judged(3, 2, 3)             # one member's metrics are behind
+
+
 class PrunedMoneyHistory(unittest.TestCase):
     """Conservation over a money history that age retention has cut: the totals of the deleted deposits and
     withdrawals are added, the check says so, and a history cut without totals is not judged."""
