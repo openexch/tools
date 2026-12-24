@@ -142,7 +142,7 @@ func (c *Client) session(ctx context.Context, marketID int, b *book) error {
 			if c.OnFrameVersion != nil && f.BookVersion > 0 {
 				c.OnFrameVersion(marketID, f.BookVersion)
 			}
-			if !b.applyDelta(f.Changes, f.BidVersion, f.AskVersion, f.BookVersion, f.FromVersion) {
+			if !b.applyDelta(f) {
 				// Chain break or conflation seam: ask for a fresh snapshot.
 				refresh, _ := json.Marshal(map[string]any{"action": "refresh", "marketId": marketID})
 				if err := conn.WriteMessage(websocket.TextMessage, refresh); err != nil {

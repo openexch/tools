@@ -75,13 +75,15 @@ func (b *book) replace(bids, asks []Level, bidV, askV, bookV int64, stale bool) 
 // nothing, when the delta does not continue this book (its fromVersion is not
 // the book's version, or a side version went backwards): the caller asks for a
 // fresh snapshot instead of trusting accumulated state.
-func (b *book) applyDelta(changes []Change, bidV, askV, bookV, fromV int64) bool {
+// A delta without side versions is judged by its fromVersion alone.
+func (b *book) applyDelta(f Frame) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if fromV != b.bookVersion || bidV < b.bidVersion || askV < b.askVersion {
+	if f.FromVersion != b.bookVersion ||
+		f.SideVersions && (f.BidVersion < b.bidVersion || f.AskVersion < b.askVersion) {
 		return false
 	}
-	for _, ch := range changes {
+	for _, ch := range f.Changes {
 		m := b.bids
 		if ch.Side == "ASK" {
 			m = b.asks
@@ -92,7 +94,7 @@ func (b *book) applyDelta(changes []Change, bidV, askV, bookV, fromV int64) bool
 			m[ch.Price] = ch.Quantity
 		}
 	}
-	b.bidVersion, b.askVersion, b.bookVersion = bidV, askV, bookV
+	b.bidVersion, b.askVersion, b.bookVersion = f.BidVersion, f.AskVersion, f.BookVersion
 	b.lastMsgAt = time.Now()
 	return true
 }
