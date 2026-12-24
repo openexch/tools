@@ -3,6 +3,7 @@ package feed
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -66,6 +67,50 @@ func TestDecodeSnapshotAndDeltaValues(t *testing.T) {
 	}
 }
 
+// A delta comes with both side versions or with neither, and moves the book the same way.
+func TestDeltaWithAndWithoutSideVersions(t *testing.T) {
+	with := golden(t, "book_delta_80")
+	without := replaceOnce(t, with, `"bidVersion":40,"askVersion":41,`, ``)
+	base, err := Decode(golden(t, "book_snapshot_base"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var views []BookView
+	for i, raw := range [][]byte{with, without} {
+		d, err := Decode(raw)
+		if err != nil {
+			t.Fatalf("frame %d: %v", i, err)
+		}
+		if d.SideVersions != (i == 0) || len(d.Changes) != 80 {
+			t.Fatalf("frame %d: side versions %v, %d changes", i, d.SideVersions, len(d.Changes))
+		}
+		b := newBook(3)
+		b.replace(base.Bids, base.Asks, 0, 0, base.BookVersion, false)
+		if !b.applyDelta(d) {
+			t.Fatalf("frame %d does not continue its book", i)
+		}
+		if b.applyDelta(d) {
+			t.Fatalf("frame %d was applied twice", i)
+		}
+		views = append(views, b.View())
+	}
+	if views[0].BookVersion != views[1].BookVersion || !reflect.DeepEqual(views[0].Bids, views[1].Bids) ||
+		!reflect.DeepEqual(views[0].Asks, views[1].Asks) || len(views[1].Bids) != 20 || views[1].BestBid != 14.19 {
+		t.Fatalf("the books differ:\n%+v\n%+v", views[0], views[1])
+	}
+
+	// a book that held side versions goes on without them, and one that has them still refuses a step back
+	d, _ := Decode(without)
+	b := newBook(3)
+	b.replace(base.Bids, base.Asks, 50, 50, base.BookVersion, false)
+	if old, _ := Decode(with); b.applyDelta(old) {
+		t.Fatal("a delta with older side versions was applied")
+	}
+	if !b.applyDelta(d) {
+		t.Fatal("a delta without side versions was refused for them")
+	}
+}
+
 func TestDecodeTrades(t *testing.T) {
 	f, err := Decode(golden(t, "trades_batch_flush"))
 	if err != nil {
@@ -105,6 +150,10 @@ func TestDecodeRefusals(t *testing.T) {
 		{"unknown updateType", "book_delta_80", `"updateType":"NEW_LEVEL"`, `"updateType":"ADD_LEVEL"`, "simulator cannot decode BOOK_DELTA: changes[0].updateType is"},
 		{"string marketId", "book_delta_80", `"marketId":3`, `"marketId":"3"`, "simulator cannot decode BOOK_DELTA: marketId is not a JSON integer"},
 		{"missing fromVersion", "book_delta_80", `"fromVersion"`, `"from"`, "simulator cannot decode BOOK_DELTA: fromVersion is missing"},
+		{"missing bookVersion", "book_delta_80", `"bookVersion"`, `"version"`, "simulator cannot decode BOOK_DELTA: bookVersion is missing"},
+		{"bidVersion alone", "book_delta_80", `"askVersion":41,`, ``, "simulator cannot decode BOOK_DELTA: askVersion is missing"},
+		{"askVersion alone", "book_delta_80", `"bidVersion":40,`, ``, "simulator cannot decode BOOK_DELTA: bidVersion is missing"},
+		{"string bidVersion", "book_delta_80", `"bidVersion":40`, `"bidVersion":"40"`, "simulator cannot decode BOOK_DELTA: bidVersion is not a JSON integer"},
 		{"missing journalSeq", "trades_batch_flush", `"journalSeq":210`, `"seq":210`, "simulator cannot decode TRADES_BATCH: trades[0].journalSeq is missing"},
 		{"string journalSeq", "trades_batch_flush", `"journalSeq":210`, `"journalSeq":"210"`, "trades[0].journalSeq is not a JSON integer"},
 		{"number tradeId", "trades_batch_flush", `"tradeId":"105"`, `"tradeId":105`, "trades[0].tradeId is not a JSON string"},

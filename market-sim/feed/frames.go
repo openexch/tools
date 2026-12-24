@@ -50,6 +50,7 @@ type Frame struct {
 	Bids, Asks                                       []Level
 	Changes                                          []Change
 	BidVersion, AskVersion, BookVersion, FromVersion int64
+	SideVersions                                     bool // BOOK_DELTA only: it carried bidVersion and askVersion
 	Stale                                            bool
 	// TRADES_BATCH
 	Trades []Trade
@@ -273,10 +274,19 @@ func Decode(data []byte) (Frame, error) {
 			}
 			f.Changes = append(f.Changes, c)
 		}
-		for _, k := range []struct {
+		type version struct {
 			key string
 			dst *int64
-		}{{"bidVersion", &f.BidVersion}, {"askVersion", &f.AskVersion}, {"bookVersion", &f.BookVersion}, {"fromVersion", &f.FromVersion}} {
+		}
+		versions := []version{{"bookVersion", &f.BookVersion}, {"fromVersion", &f.FromVersion}}
+		// A delta may come without the two side versions, but never with only one of them.
+		_, bid := o["bidVersion"]
+		_, ask := o["askVersion"]
+		if bid || ask {
+			f.SideVersions = true
+			versions = append(versions, version{"bidVersion", &f.BidVersion}, version{"askVersion", &f.AskVersion})
+		}
+		for _, k := range versions {
 			if *k.dst, err = o.num("", k.key); err != nil {
 				return fail(err)
 			}
