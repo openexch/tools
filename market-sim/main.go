@@ -61,8 +61,6 @@ func main() {
 	corsOrigin := flag.String("cors-origin", envOr("SIM_CORS_ORIGIN", ""), "browser origin asserted by the CORS canary, e.g. https://trade.example.com (required in run mode, no default)")
 	publicURL := flag.String("public-url", envOr("SIM_PUBLIC_URL", ""), "public gateway edge probed by the CORS canary (empty = local only)")
 	edgeWS := flag.String("edge-ws-url", envOr("SIM_EDGE_WS_URL", ""), "public market-data WS to watch, the path a visitor uses; empty registers edge_feed_fresh as a failing critical check (text SIM_EDGE_WS_URL not configured)")
-	// Older Console launch specs still pass this flag. Never dial the supplied address.
-	flag.String("bridge-health-url", "", "deprecated and ignored (settlement is monitored by the host agent)")
 	anchorFile := flag.String("anchor-file", envOr("SIM_ANCHOR_FILE", "anchors.json"), "reference-price persistence file (empty = disabled)")
 	version := flag.Bool("version", false, "print the tools commit this binary was built from and exit")
 	describe := flag.Bool("describe", false, "print what this build serves and speaks and the environment keys it reads (one JSON object) and exit")
