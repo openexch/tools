@@ -135,7 +135,7 @@ type Config struct {
 func DefaultConfig() Config {
 	return Config{
 		GatewayURL:    "http://127.0.0.1:8080",
-		MarketWSURL:   "ws://127.0.0.1:8081/ws",
+		MarketWSURL:   "ws://127.0.0.1:8083/ws",
 		Markets:       DefaultMarkets(),
 		BotBase:       900001,
 		BotsPerMarket: 10,

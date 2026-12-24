@@ -91,7 +91,7 @@ and speaks (`requires`, here `gateway-api` as an inclusive `[min, max]` range) a
 | `-retry-attempts`, `-retry-backoff`, `-retry-max-backoff`, `-retry-max-elapsed` | | `4`, `200ms`, `2s`, `0` |
 | `-http-timeout` | | `10s` per attempt |
 | `-boot-wait` | | `2m` for `/api/v2/status` to read ready |
-| `-market-ws-url` | `MARKET_WS_URL` | `ws://127.0.0.1:8081/ws` (the market-data service; feeds `market_data_fresh` and `book_depth`) |
+| `-market-ws-url` | `MARKET_WS_URL` | `ws://127.0.0.1:8083/ws` (the market-data service; feeds `market_data_fresh` and `book_depth`) |
 | `-source` | `SIM_SOURCE` | `auto` (`auto`, `binance`, `gbm`) |
 | `-binance-url` | `SIM_BINANCE_URL` | `wss://stream.binance.com:9443/ws` |
 | `-health-addr` | `SIM_HEALTH_ADDR` | `127.0.0.1:8090` (empty disables) |
