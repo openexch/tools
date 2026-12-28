@@ -14,7 +14,8 @@ Python 3, standard library only.
 Both sides come from the core, each read by its own process, both from the core's `core-bridge.jar`
 (`--core-bridge-jar`), re-hashed against `--core-bridge-sha256` before any read:
 
-- the ledger: `java -jar core-bridge.jar dump` with a TOOL key: balances, per-order holds, the feed markers;
+- the ledger: `java -jar core-bridge.jar dump` with a TOOL key: balances, per-order holds, all as they were at
+  one log position;
 - the expected holds: the core's own order snapshot for every user, `java -jar core-bridge.jar order-dump` with an ADMIN
   key.
 
@@ -114,18 +115,24 @@ fetches that file; with `MONEY_CHECK_SCHEMA_XML=<file>` the tests compare its sh
 own driver in `/dev/shm/aeron-aedump-<pid>`, deleted on exit; `external`: the aeronmd at `AERON_DIR`), the core's address
 (`BRIDGE_CORE_CLUSTER_ADDRESSES`, `BRIDGE_CORE_PORT_BASE`, `BRIDGE_LOCAL_HOST`) and a TOOL credential in
 `CORE_AUTH_CREDENTIAL`; money-check sets all of them from its flags. It prints one JSON document and exits `0`, `1` when the
-start is refused, or `3` when its 30 s snapshot deadline passes:
+start is refused, `3` when 30 s pass without an answer,
+`4` when the core refuses the read, or `5` when money moved faster than one position could be read (money-check counts that
+attempt as UNSTABLE and reads again):
 
 ```json
 {
   "balances": [{"userId": 900001, "assetId": 0, "available": 900, "locked": 100}],
   "holds":    [{"orderId": 111, "userId": 900001, "assetId": 0, "remaining": 100}],
   "consumePosition": 88231,
-  "lastAppliedTradeId": 45012
+  "lastAppliedTradeId": 45012,
+  "journalSeq": 512004,
+  "asOfLogPosition": 73400320,
+  "ledgerChangedAt": 73399808
 }
 ```
 
-The snapshot requests do not change core state.
+`asOfLogPosition` is the position the whole ledger was read at, also when money moved during the read; `ledgerChangedAt` is
+the position of the last change of a balance or a hold. The requests do not change core state.
 
 ### Empty catalog checks
 

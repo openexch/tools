@@ -46,7 +46,7 @@ class PackageStatement(unittest.TestCase):
     def test_describe_states_the_constants(self):
         self.assertEqual(self.describe(), {
             "provides": {"market-catalog": 1},
-            "requires": {"money-wire": [12, 12], "bridge-cli": [1, 1], "engine-http": [1, 1], "money-read-db": [2, 2]},
+            "requires": {"money-wire": [15, 15], "bridge-cli": [2, 2], "engine-http": [1, 1], "money-read-db": [2, 2]},
             "moneySchemaSha256": core_expected.MONEY_SCHEMA["sha256"],
             "settings": ["MONEY_CHECK_STABLE_RETRIES", "MONEY_CHECK_STABLE_WAIT_MS"],
         })
@@ -265,7 +265,8 @@ M = 10 ** 8
 def dump_doc(balances, holds, consume=10, trade=5):
     return {"balances": [{"userId": u, "assetId": a, "available": av, "locked": lk} for u, a, av, lk in balances],
             "holds": [{"orderId": o, "userId": u, "assetId": a, "remaining": r} for o, u, a, r in holds],
-            "consumePosition": consume, "lastAppliedTradeId": trade}
+            "consumePosition": consume, "lastAppliedTradeId": trade, "journalSeq": 9, "asOfLogPosition": 8192,
+            "ledgerChangedAt": 4096}
 
 
 def order(oid, user, side, price, qty, filled=0, status="NEW", typ="LIMIT", hold_amount=None):
@@ -558,6 +559,22 @@ class CoreExpectedSide(unittest.TestCase):
         self.assertEqual(str(caught.exception), "unreachable core reported as clean")
         print("\nCONTROL unreachable mapped to clean ->", caught.exception)
 
+    def test_a_dump_that_did_not_settle_is_read_again(self):
+        core = FakeCore([CLEAN])
+        real, seen = core.run, []
+
+        def run(argv, **kw):
+            seen.append(argv[-1])
+            return Proc(5, "", "CoreDump: money moved faster than it could be read") if len(seen) == 1 else real(argv, **kw)
+        core.run = run
+        result, code, _ = sweep(core)
+        self.assertEqual((code, result["status"]), (0, "OK"))
+        self.assertEqual([a["stable"] for a in result["attempts"]], [False, True])
+
+    def test_a_dump_that_never_settles_is_unstable(self):
+        result, code, _ = sweep(FakeCore([CLEAN], dump_rc=5), retries=3)
+        self.assertEqual((code, result["status"]), (3, "UNSTABLE"))
+
     def test_control_coredump_exit_3_passed_through(self):
         def sweep_copy():
             core = FakeCore([CLEAN], dump_rc=3)
@@ -593,6 +610,7 @@ class StrictAnswers(unittest.TestCase):
         cases = {
             "an extra key": dict(d, verdict="exact"),
             "a missing key": {k: v for k, v in d.items() if k != "holds"},
+            "the answer of bridge-cli 1": {k: d[k] for k in ("balances", "holds", "consumePosition", "lastAppliedTradeId")},
             "an extra balance key": dict(d, balances=[dict(d["balances"][0], reserved=0)]),
             "a missing hold key": dict(d, holds=[{k: v for k, v in d["holds"][0].items() if k != "remaining"}]),
             "a string number": dict(d, balances=[dict(d["balances"][0], available="900")]),

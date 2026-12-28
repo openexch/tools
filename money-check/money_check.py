@@ -115,7 +115,8 @@ def print_core(result):
             print(f"   UNSTABLE attempt {a['attempt']}: {core_expected.UNSTABLE_TEXT}")
     if result.get("position"):
         print(f"   core position: consume={result['position']['consumePosition']} "
-              f"lastAppliedTradeId={result['position']['lastAppliedTradeId']}; {result.get('accounts')} accounts, "
+              f"lastAppliedTradeId={result['position']['lastAppliedTradeId']} "
+              f"asOfLogPosition={result['position']['asOfLogPosition']}; {result.get('accounts')} accounts, "
               f"{result.get('live_orders')} live orders, {result.get('hold_entries')} holds")
     for c in result.get("checks", []):
         line = f"   {c['status']:<13} {c['name']}"
