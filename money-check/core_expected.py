@@ -19,6 +19,13 @@ the log position moves without any of them, so they cannot stand for the content
 reads moves one of the three and is never judged against a dump of another instant. Otherwise the attempt is UNSTABLE
 and the tool waits and reads again, up to its retries; it never reports a mismatch from two different instants.
 
+An exchange that trades all the time never gives two equal reads, so from the second attempt on the sweep is also judged
+by position (sweep_moving, ``judged_by`` "position"): the balances of one dump are the core's at one log position, and
+its journalSeq is the money journal's position there. The deposits and withdrawals are summed up to that position. An
+attempt whose dump found no single position counts and is not judged. Settlements move money between accounts and never change an asset's total, so
+conservation and non_negativity are exact while trading runs. The hold checks judge the orders and balances that stood
+still around the read and count the others (PARTIAL). A difference is reported only when three attempts in a row show it.
+
 The invariants, each exact for every user:
   conservation     per asset, the sum of available + locked equals deposits - withdrawals of the core's own money
                    history (the money projector's money_journal, read over a PostgreSQL connection, or a funding file
@@ -47,7 +54,8 @@ A check that could not be judged is INDETERMINATE, and one such check makes the 
 the status is OK and the exit code 0 only when every check was judged and passed.
 
 This compares the core with itself and with the tool's recomputation. It is weaker than the fixture oracle, which
-anchors on the client's own request log, and it is exact only at a quiesce point.
+anchors on the client's own request log. Every check is exact at a quiesce point; while trading runs, conservation and
+non_negativity are, and the hold checks cover what stood still.
 """
 import hashlib
 import json
@@ -61,6 +69,8 @@ import urllib.request
 
 STATEMENT = ("money-check compares the core with itself and with its own recomputation of each hold; it is not the "
              "fixture oracle (which anchors on the client's request log) and it is exact only at a quiesce point")
+STATEMENT_MOVING = ("money-check compared the core's balances with its money history at one journal position while trading "
+                    "went on; the hold checks cover the orders and balances that stood still around the read")
 SCALE = 10 ** 8
 # The names order-dump prints are the core schema's (money-schema.xml); any other name is refused, never guessed
 ORDER_STATUSES = {"NEW", "PARTIALLY_FILLED", "FILLED", "CANCELLED", "REJECTED", "EXPIRED", "PENDING_NEW",
@@ -86,6 +96,9 @@ DUMP_NOT_SETTLED = 5     # CoreDump: pages came, but money moved faster than one
 EXIT_OK, EXIT_VIOLATED, EXIT_UNSTABLE, EXIT_INDETERMINATE = 0, 2, 3, 4
 UNSTABLE_TEXT = "the dump, the order snapshot or the funding source changed between two reads"
 # The environment keys money_check reads, each with its default: the only ones (the package manifest lists them)
+# Judging while trading runs: attempts that must show a difference in a row before it is reported, and the longest wait
+# for the money history to reach the position of the dump
+CONFIRM_ATTEMPTS, HISTORY_WAIT_S, HISTORY_POLL_S = 3, 30, 0.5
 SETTINGS = {"MONEY_CHECK_STABLE_RETRIES": 5, "MONEY_CHECK_STABLE_WAIT_MS": 1000}
 # The core money schema the names above are taken from (ORDER_STATUSES, ORDER_SIDES, ORDER_TYPES, ORDER_TIFS):
 # money-schema.xml of openexch/core at this git blob. The tests read that file and compare its sha256, its version and
@@ -326,25 +339,34 @@ def markers_stable(d1, o1, d2, o2):
     return d1["markers"] == d2["markers"]
 
 
-def stable_read(reader, retries, wait_ms, sleep=time.sleep, stable=content_stable, log=None, funding_source=None):
+def stable_read(reader, retries, wait_ms, sleep=time.sleep, stable=content_stable, log=None, funding_source=None,
+                counters_source=None, moving=None):
     """(dump, orders, funding, attempts) of the first stable attempt, or (None, None, None, attempts) after ``retries``
     attempts. The funding source is read inside the window, after each dump and order snapshot, and both reads must be
-    equal: the funding judged is the funding of the instant of the dump (``funding`` is None with no source)."""
+    equal: the funding judged is the funding of the instant of the dump (``funding`` is None with no source).
+    ``moving`` is called with every attempt that is not stable, (d1, o1, before, d2, after, o2) with the core's counters
+    read just before and just after d2, and ends the reads when it answers True."""
     attempts = []
     read_funding = funding_source or (lambda: None)
     for n in range(1, retries + 1):
         try:
             d1, o1, f1 = reader.dump(), reader.orders(), read_funding()
-            d2, o2, f2 = reader.dump(), reader.orders(), read_funding()
+            before = counters_source() if moving else None
+            d2 = reader.dump()
+            after = counters_source() if moving else None
+            o2, f2 = reader.orders(), read_funding()
+            settled = True
             ok = stable(d1, o1, d2, o2) and f1 == f2
             attempts.append({"attempt": n, "stable": ok, "markers": [d1["markers"], d2["markers"]]})
         except NotSettled as e:
-            ok = False
+            ok = settled = False
             attempts.append({"attempt": n, "stable": False, "markers": [], "not_settled": str(e)})
         if ok:
             return d2, o2, f2, attempts
         if log:
             log(f"UNSTABLE: {UNSTABLE_TEXT} (attempt {n} of {retries})")
+        if moving and settled and moving(n, d1, o1, before, d2, after, o2):
+            return None, None, None, attempts
         if n < retries:
             sleep(wait_ms / 1000)
     return None, None, None, attempts
@@ -384,18 +406,45 @@ def _history_psql(dsn, psql, run, timeout, sql):
     return p.stdout
 
 
-def funding_from_history(dsn, psql="psql", run=subprocess.run, timeout=30, pruned_totals=True):
+def _history_sql_through(low, high):
+    """HISTORY_SQL with the deposits and withdrawals up to journal seq ``high`` only, and one row W per asset with a
+    deposit or withdrawal above ``low`` and not above ``high``."""
+    marker = "WHERE movement_type IN (2, 3) GROUP BY 2, 3 "
+    if HISTORY_SQL.count(marker) != 1:
+        raise AssertionError("HISTORY_SQL changed: the window has no place")
+    return (HISTORY_SQL.replace(marker, f"WHERE movement_type IN (2, 3) AND journal_seq <= {int(high)} GROUP BY 2, 3 ")
+            + f" UNION ALL SELECT 'W', asset_id, 0, 0, count(*) FROM money_journal WHERE movement_type IN (2, 3) "
+              f"AND journal_seq > {int(low)} AND journal_seq <= {int(high)} GROUP BY 2")
+
+
+def funding_at(read, low, high, head, sleep=time.sleep, wait_s=HISTORY_WAIT_S):
+    """(funding, assets that moved) of the money history up to journal seq ``high``, once the history has reached the
+    core's ``head`` or ``wait_s`` passed (then it is behind, and judge says so). ``read(window, moved)`` is
+    funding_from_history of the source."""
+    waited = 0
+    while True:
+        moved = set()
+        funding = read((low, high), moved)
+        if funding[2] >= head or waited >= wait_s:
+            return funding, moved
+        sleep(HISTORY_POLL_S)
+        waited += HISTORY_POLL_S
+
+
+def funding_from_history(dsn, psql="psql", run=subprocess.run, timeout=30, pruned_totals=True, window=None, moved=None):
     """(deposits, withdrawals, head, pruned) per asset from the money projector's money_journal (movement 2 deposit, 3
     withdraw) plus, where age retention deleted old movements, the sums it kept of them. ``pruned`` is None on a history
     nothing was deleted from, else {"through_seq", "movements", "totals_unknown_through"}: ``movements`` deposits and
     withdrawals at or below journal seq ``through_seq`` are in the result from the totals, not from stored rows. A mark
     and totals that do not fit the stored rows (the first stored journal seq is not the mark plus one, or totals with
     the mark at 0) add ``"inconsistent"``, the reason: the sums cannot be trusted either way and are not judged.
-    ``pruned_totals=False`` is a control only: the totals are not added (the check as it was before it knew them)."""
+    ``pruned_totals=False`` is a control only: the totals are not added (the check as it was before it knew them).
+    ``window`` (low, high) sums the movements up to journal seq high only, and adds to the set ``moved`` every asset with
+    a deposit or withdrawal above low and not above high."""
     schema = _history_psql(dsn, psql, run, timeout, HISTORY_PROBE_SQL).strip()
     if schema not in ("0", "1", "3"):
         raise OperationalError("incomplete money history schema")
-    sql = HISTORY_SQL + (HISTORY_PRUNED_SQL if schema != "0" else "")
+    sql = (_history_sql_through(*window) if window else HISTORY_SQL) + (HISTORY_PRUNED_SQL if schema != "0" else "")
     out = _history_psql(dsn, psql, run, timeout, sql + (HISTORY_CATALOG_SQL if schema == "3" else ""))
     catalog, retained, seen = None, None, set()
     dep, wd, head, first, mark, from_totals, total_rows = {}, {}, None, None, None, 0, 0
@@ -421,6 +470,8 @@ def funding_from_history(dsn, psql="psql", run=subprocess.run, timeout=30, prune
             first = a
         elif kind == "M":
             mark = (a, b)
+        elif kind == "W" and window:
+            moved.add(a)
         elif kind in ("J", "T") and b in (2, 3):
             if kind == "T":
                 from_totals += d
@@ -443,6 +494,9 @@ def funding_from_history(dsn, psql="psql", run=subprocess.run, timeout=30, prune
             pruned["inconsistent"] = (f"the retention mark is at journal seq {mark[0]} and the first stored journal seq is "
                                       f"{first or 'none'}, not {mark[0] + 1}: rows are missing above the mark, or the history "
                                       f"was rebuilt under the mark and totals of an earlier one")
+    if window and pruned and pruned["through_seq"] > window[1]:
+        pruned["inconsistent"] = (f"the retention mark is at journal seq {pruned['through_seq']}, above the position "
+                                  f"{window[1]} the balances were read at")
     if catalog:
         if first is None or mark is None or min(first, head, *mark) < 0 or (head == 0) != (first == 0):
             raise OperationalError("missing or inconsistent catalog history bounds")
@@ -727,17 +781,180 @@ def judge(dump, orders, funding, zero_users=(), counters=None):
     return checks, residual, len(live)
 
 
+def judge_moving(d1, o1, d2, o2, funding, moved, zero_users=(), counters=None):
+    """The checks of one attempt while trading runs, on the reads d1, o1, d2, o2 in that order. conservation and
+    non_negativity are d2's own, exact at its position. The others compare reads of different positions, so they judge
+    only what is the same on both sides of the read it is compared with, and are PARTIAL when something else moved."""
+    checks, _, live = judge(d2, o2, funding, zero_users, counters)
+    by_name = {c["name"]: c for c in checks}
+    if moved and by_name["conservation"]["status"] in ("PASS", "FAIL"):
+        c = by_name["conservation"]
+        c.update(status="INDETERMINATE", drifts=[d for d in c["drifts"] if d["assetId"] not in moved],
+                 reason="a deposit or withdrawal was booked while the balances were read: asset "
+                        + ", ".join(str(a) for a in sorted(moved)))
+
+    def holds_of(dump):
+        out = {}
+        for oid, u, a, rem in dump["holds"]:
+            out.setdefault(oid, []).append((u, a, rem))
+        return out
+
+    def locked_of(dump):
+        locked, sums = {}, {}
+        for u, a, _, lk in dump["balances"]:
+            if lk:
+                locked[(u, a)] = lk
+        for _, u, a, rem in dump["holds"]:
+            sums[(u, a)] = sums.get((u, a), 0) + rem
+        return locked, sums
+
+    def set_check(name, drifts, judged, moving):
+        by_name[name].update(status="FAIL" if drifts else "PARTIAL" if moving else "PASS", drifts=drifts,
+                             judged=judged, moving=moving)
+
+    h1, h2 = holds_of(d1), holds_of(d2)
+    before = {int(o["order"]): o for o in map(json.loads, o1) if o["status"] not in TERMINAL}
+    after = {int(o["order"]): o for o in map(json.loads, o2) if o["status"] not in TERMINAL}
+
+    # A dump that names its log position is one position; older ones read balances and holds one after the other
+    if "asOfLogPosition" not in d2["markers"]:
+        (l1, s1), (l2, s2) = locked_of(d1), locked_of(d2)
+        keys = set(l1) | set(s1) | set(l2) | set(s2)
+        still = {k for k in keys if l1.get(k, 0) == l2.get(k, 0) and s1.get(k, 0) == s2.get(k, 0)}
+        drifts = [_drift("locked_vs_holds", userId=k[0], assetId=k[1], expected=s2.get(k, 0), actual=l2.get(k, 0),
+                         gap=l2.get(k, 0) - s2.get(k, 0)) for k in sorted(still) if l2.get(k, 0) != s2.get(k, 0)]
+        set_check("locked_vs_holds", drifts, len(still), len(keys) - len(still))
+
+    # o1 lies between d1 and d2: a hold equal in both has its order in o1
+    still, drifts = [oid for oid in sorted(h2) if h1.get(oid) == h2[oid]], []
+    for oid in still:
+        for u, a, rem in h2[oid]:
+            o = before.get(oid)
+            if o is None or int(o["user"]) != u or int(o["hold_asset"]) != a:
+                drifts.append(_drift("holds_live", orderId=oid, userId=u, assetId=a, actual=rem, expected=0, gap=rem,
+                                     reason="no live order" if o is None else "order of another user or hold asset"))
+    set_check("holds_live", drifts, len(still), len(h2) - len(still))
+
+    # d2 lies between o1 and o2: an order equal in both has its hold in d2
+    still, drifts, bounded = [oid for oid in sorted(after) if before.get(oid) == after[oid]], [], 0
+    for oid in still:
+        o, have = after[oid], sum(rem for _, _, rem in h2.get(oid, []))
+        if oid not in h2:
+            drifts.append(_drift("order_holds", orderId=oid, userId=int(o["user"]), assetId=int(o["hold_asset"]),
+                                 expected="a hold", actual=0, gap=0, reason="live order without a hold"))
+            continue
+        kind, low, high = recompute(o)
+        bounded += kind == "bounded"
+        if not low <= have <= high:
+            drifts.append(_drift("order_holds", orderId=oid, userId=int(o["user"]), assetId=int(o["hold_asset"]),
+                                 expected=low if kind == "exact" else [low, high], actual=have,
+                                 gap=have - low if have < low else have - high, reason=kind))
+    set_check("order_holds", drifts, len(still), len(after) - len(still))
+    by_name["order_holds"]["bounded_orders"] = bounded
+
+    # Commands in flight are what trading is: only a counter that is not there leaves the check unjudged
+    c = by_name["core_counters"]
+    if c["status"] == "FAIL":
+        c.update(status="PARTIAL", drifts=[], note="commands were in flight: "
+                 + ", ".join(f"{d['field']} {d['actual']} on {d['member']}" for d in c["drifts"]))
+    return checks, [d for c in checks if c["name"] in ("holds_live", "zero_holds") for d in c["drifts"]], live
+
+
+class MovingSweep:
+    """The attempts of one sweep judged while trading runs. ``attempt`` answers True when the sweep has its answer: a
+    confirmed difference, or a second attempt whose conservation passed with no difference anywhere. A difference counts
+    once CONFIRM_ATTEMPTS attempts in a row show it: an asset's total that is off by any amount, a hold off by the same
+    amount. A negative balance needs no second look."""
+
+    def __init__(self, funding_read, zero_users, retries, sleep):
+        self.funding_read, self.zero_users, self.retries, self.sleep = funding_read, zero_users, retries, sleep
+        self.n, self.streak, self.last, self.status = 0, {}, None, None
+
+    @staticmethod
+    def _key(d):
+        whole = d["check"] == "conservation"
+        return (d["check"], d.get("orderId"), d.get("userId"), d.get("assetId"), None if whole else d["gap"])
+
+    def attempt(self, n, d1, o1, before, d2, after, o2):
+        self.n += 1
+        final = n >= self.retries
+        low, high = core_journal_head(before)[0], core_journal_head(after)[0]
+        head = high
+        if type(d2["markers"].get("journalSeq")) is int:
+            low = high = d2["markers"]["journalSeq"]
+        if low is None or high is None or head is None:
+            self.streak, self.last, self.status = {}, None, None
+            return False
+        if high < low:
+            raise OperationalError(f"the core's money journal head went back from {low} to {high}")
+        funding, moved = funding_at(self.funding_read, low, high, head, self.sleep)
+        checks, residual, live = judge_moving(d1, o1, d2, o2, funding, moved, self.zero_users, after)
+        drifts = [d for c in checks for d in c["drifts"]]
+        self.streak = {k: self.streak.get(k, 0) + 1 for k in {self._key(d) for d in drifts}}
+        confirmed = any(d["check"] == "non_negativity" for d in drifts) or CONFIRM_ATTEMPTS <= max(
+            self.streak.values(), default=0)
+        if final and not confirmed:
+            # A real hold difference stands still and is confirmed by now: one only the last attempt shows is the core
+            # moving between two of its reads
+            passing = {self._key(d) for d in drifts if d["check"] != "conservation" and self.streak[self._key(d)] == 1}
+            for c in checks:
+                if any(self._key(d) in passing for d in c["drifts"]):
+                    c["drifts"] = [d for d in c["drifts"] if self._key(d) not in passing]
+                    c["status"] = "FAIL" if c["drifts"] else "PARTIAL"
+            drifts = [d for d in drifts if self._key(d) not in passing]
+            residual = [d for d in residual if self._key(d) not in passing]
+        self.last = {"dump": d2, "funding": funding, "checks": checks, "residual": residual, "live": live, "at": high}
+        judged = all(c["status"] in ("PASS", "PARTIAL") for c in checks)
+        unjudged = [c for c in checks if c["status"] == "INDETERMINATE"]
+        self.status = ("VIOLATED" if confirmed else "OK" if judged else
+                       "INDETERMINATE" if unjudged and not drifts else None)
+        if confirmed:
+            # Only what was confirmed is reported
+            for c in checks:
+                c["drifts"] = [d for d in c["drifts"] if d["check"] == "non_negativity"
+                               or self.streak[self._key(d)] >= CONFIRM_ATTEMPTS]
+                if c["status"] == "FAIL" and not c["drifts"]:
+                    c["status"] = "PARTIAL"
+                elif c["drifts"]:
+                    c["status"] = "FAIL"
+            self.last["residual"] = [d for d in residual if self.streak[self._key(d)] >= CONFIRM_ATTEMPTS]
+            return True
+        return self.status == "OK" and self.n >= min(2, self.retries)
+
+
 def residual_text(d):
     return f"residual hold: user {d['userId']} asset {d['assetId']} {d['actual']}"
 
 
+def _moving_result(result, moving, t0):
+    last, status = moving.last, moving.status
+    dump, funding = last["dump"], last["funding"]
+    conservation = next(c for c in last["checks"] if c["name"] == "conservation")
+    if "per_asset" in conservation:
+        result["per_asset"] = conservation["per_asset"]
+    if catalog_identity(funding):
+        result["catalog_genesis_id"] = catalog_identity(funding)[0]
+    result.update(statement=STATEMENT_MOVING, judged_by="position", status=status, checks=last["checks"],
+                  judged_at={"core_journal_seq": last["at"], "history_head": funding[2]},
+                  residual_holds=last["residual"], position=dump["markers"], live_orders=last["live"],
+                  hold_entries=len(dump["holds"]), balance_rows=len(dump["balances"]),
+                  accounts=len({b[0] for b in dump["balances"]}), violated=status == "VIOLATED",
+                  indeterminate=status == "INDETERMINATE", duration_ms=int((time.time() - t0) * 1000))
+    return result, {"OK": EXIT_OK, "VIOLATED": EXIT_VIOLATED, "INDETERMINATE": EXIT_INDETERMINATE}[status]
+
+
 def sweep(reader, funding_source, zero_users=(), counters_source=None, retries=5, wait_ms=1000, sleep=time.sleep,
-          stable=content_stable, log=None):
+          stable=content_stable, log=None, funding_through=None):
     """One core-mode sweep: the result document and its exit code (0 green: every check judged and passed, 2 violated,
-    3 unstable to the end, 4 indeterminate: nothing violated and at least one check not judged)."""
+    3 unstable to the end, 4 indeterminate: nothing violated and at least one check not judged). ``funding_through`` (the money history read up to a journal position) lets the sweep be
+    judged by position while trading runs."""
     t0 = time.time()
-    dump, orders, funding, attempts = stable_read(reader, retries, wait_ms, sleep, stable, log, funding_source)
+    moving = MovingSweep(funding_through, zero_users, retries, sleep) if funding_through and counters_source else None
+    dump, orders, funding, attempts = stable_read(reader, retries, wait_ms, sleep, stable, log, funding_source,
+                                                  counters_source, moving.attempt if moving else None)
     result = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "mode": "core", "statement": STATEMENT, "attempts": attempts}
+    if dump is None and moving and moving.status:
+        return _moving_result(result, moving, t0)
     if dump is None:
         result.update(status="UNSTABLE", checks=[], violated=False, indeterminate=True,
                       duration_ms=int((time.time() - t0) * 1000))
