@@ -6,7 +6,7 @@ The single-host fixture proves process behaviour only. It cannot establish host-
 
 ## Topology
 
-One topology, the core topology (`schema_version: 2`, `topology: core`, validated by `core_contracts.py`): the v1 layout. The runner refuses any other manifest. Roles are exactly `me0-2` (matching engine), `ae0-2` (order and ledger core), `fwd0`, `fwd1` (C++ ME forwarders), `bridge0`, `bridge1` (C++ settlement bridges), `projector`, `shadow0` (the shadow replica on the replica kinds, reserved on every other manifest) and `probe`. The v0.5 roles `oms`, `market`, `bridge` and `xprojector` are refused. PostgreSQL carries only the money-journal history projection.
+One topology, the core topology (`schema_version: 2`, `topology: core`, validated by `core_contracts.py`): the v1 layout. The runner refuses any other manifest. Roles are exactly `me0-2` (matching engine), `ae0-2` (order and ledger core), `fwd0`, `fwd1` (C++ ME forwarders), `bridge0`, `bridge1` (C++ settlement bridges), `projector`, `shadow0` (the shadow replica on the replica kinds, reserved on every other manifest) and `probe`. The v0.5 roles `oms`, `market`, `bridge` and `xprojector` are refused. PostgreSQL carries the money-journal history projection and, on the gateway manifests, the gateway's users and order history and the market history.
 
 ## Requirements
 

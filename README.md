@@ -2,13 +2,13 @@
 
 Probe, simulation and test tooling for Open Exchange. Nothing here runs on the money path: these tools drive, observe or check the engines from the outside.
 
-Status: nightly prerelease (v1.0.0-nightly.20261105). Not for production.
+Status: prerelease, see the [releases page](https://github.com/openexch/tools/releases). Not for production.
 
 User documentation (architecture, configuration, operations): https://openexchange.dev/docs
 
 ## Where this fits
 
-Open Exchange v1 is five repositories:
+These repositories make up Open Exchange v1:
 
 | Repo | Role |
 |---|---|
@@ -16,16 +16,18 @@ Open Exchange v1 is five repositories:
 | `core` | Order and ledger core: order lifecycle, risk, holds and ledger in one Aeron cluster (Java) |
 | `cluster-kit` | Shared cluster machinery for both engines (Java) |
 | `cluster-tools` | Cluster client, ME forwarder, settlement bridge, projectors (C++) |
+| `gateway` | REST API, WebSocket streams, market data and order history (C++) |
+| `trading-ui` | Web trading screen |
 | `tools` | This repo |
 
-The previous v0.5 stack (`oms`, `admin-gateway`, `trading-ui`) still runs the demo. Some tools below target that stack; the table says which.
+The live demo runs this stack. To run it on one machine, see [openexchange](https://github.com/openexch/openexchange).
 
 ## Contents
 
 | Directory | What it is | Target | Language |
 |---|---|---|---|
 | [`runtime-e2e/`](runtime-e2e/README.md) | Isolated Docker acceptance harness: runs pinned, already-built artifacts, injects faults, judges money and order state with oracles | v1 core topology | Python, Java probes |
-| [`market-sim/`](market-sim/README.md) | Agent-based market simulator and demo canary with a health endpoint | v0.5 OMS REST API | Go |
+| [`market-sim/`](market-sim/README.md) | Agent-based market simulator and demo canary with a health endpoint | the gateway's REST API and user stream | Go |
 | [`money-check/`](money-check/README.md) | Read-only money invariant checker (conservation, locked equals open holds, every hold on a live order, non-negativity) | the core (both sides from the core and its money history) | Python |
 | [`obs-sampler/`](obs-sampler/README.md) | Read-only observation sampler, one per host; its sample files are judged offline by `runtime-e2e/observation.py` | any host of the core topology | Go |
 | `tb-bench/` | TigerBeetle two-phase benchmark driver kept from the ledger evaluation | a TigerBeetle cluster | Java |
