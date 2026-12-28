@@ -119,6 +119,11 @@ def print_core(result):
               f"lastAppliedTradeId={result['position']['lastAppliedTradeId']} "
               f"asOfLogPosition={result['position']['asOfLogPosition']}; {result.get('accounts')} accounts, "
               f"{result.get('live_orders')} live orders, {result.get('hold_entries')} holds")
+    begins = result.get("history_start")
+    if begins:
+        at = begins["proven_from_us"]
+        print(f"   the money history begins at journal seq {begins['first_seq']}: "
+              + (f"nothing before {core_expected.utc_text(at)} is proven" if at else "it proves nothing yet"))
     for c in result.get("checks", []):
         line = f"   {c['status']:<13} {c['name']}"
         if c.get("reason"):
