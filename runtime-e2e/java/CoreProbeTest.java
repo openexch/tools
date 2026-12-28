@@ -67,6 +67,9 @@ public final class CoreProbeTest {
         run("order_events_full_fields_only_on_request", CoreProbeTest::replayFullFields);
         run("user_balances_reply_is_decoded", CoreProbeTest::userBalancesReply);
         run("config_report_reply_is_decoded", CoreProbeTest::configReportReply);
+        run("ledger_pages_take_the_users_that_changed_while_they_were_read", CoreProbeTest::ledgerChanged);
+        run("ledger_page_with_a_lost_frame_is_asked_for_again", CoreProbeTest::ledgerLostFrame);
+        run("ledger_answers_of_an_older_request_do_not_count", CoreProbeTest::ledgerOlderRequest);
         System.out.println(failures.isEmpty() ? "ALL PASS" : "FAILED " + failures);
         System.exit(failures.isEmpty() ? 0 : 1);
     }
@@ -508,9 +511,7 @@ public final class CoreProbeTest {
         refusal("a02-lifecycle switches", () -> cfg("script=a01-mix", "seed=1", "seconds=1", "rate=1", "users=1,2", "without=gtd"));
         refusal("needs seconds > 0", () -> cfg("script=a01-mix", "seed=1", "seconds=0", "rate=1", "users=1,2"));
         refusal("rate must be > 0", () -> cfg("script=a01-mix", "seed=1", "seconds=1", "rate=0", "users=1,2"));
-        refusal("PER_USER_CAP", () -> new CoreProbe.Story(cfg("script=a01-mix", "seed=1", "seconds=60", "rate=100",
-                "users=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20"), new FakeClock(), null, m -> { }));
-        // 7,200 requests over 40 users is 180 each: the planned size is accepted
+        // 7,200 requests over 40 users
         final StringBuilder forty = new StringBuilder();
         for (int u = 1; u <= 40; u++) {
             forty.append(u == 1 ? "" : ",").append(u);
@@ -804,10 +805,6 @@ public final class CoreProbeTest {
         refusal("fill_s", () -> cfg(concat(base, "fill_s=0")));
         refusal("fill_s", () -> cfg(concat(base, "fill_s=x")));
         refusal("at least two users", () -> cfg("script=a03-fill", "seed=1", "users=1", "signal_dir=" + SIG));
-        refusal("pass more users", () -> {   // 4000 creates / 2 users
-            final CoreProbe.StoryConfig big = cfg(concat(base, "rate=100", "fill_s=30", "reopen_s=10"));
-            new CoreProbe.Story(big, new FakeClock(), null, m -> { });
-        });
         refusal("does not take fill_s=", () -> cfg("script=a01-mix", "seed=1", "seconds=1", "rate=1", "users=1,2", "fill_s=3"));
         refusal("does not take signal_dir=", () -> cfg("script=a01-mix", "seed=1", "seconds=1", "rate=1", "users=1,2", "signal_dir=/x"));
         refusal("does not take ioc_burst_on=", () -> cfg(concat(base, "ioc_burst_on=/m")));
@@ -920,8 +917,11 @@ public final class CoreProbeTest {
         final CoreProbe p = new CoreProbe();
         p.listener = p.new Listener();
         p.listener.expectCorrelation = 5;
-        p.listener.balancesEnd = true;
-        p.listener.holdsEnd = true;
+        p.listener.ledger = new CoreProbe.LedgerPages(10, new int[]{10});
+        p.listener.ledger.ask(9);
+        ledgerPage(p, 9, new long[][]{{1, 1, 1}}, new long[][]{{1, 0, 40, 2}}, new long[][]{{7, 1, 0, 2}});
+        ledgerEnd(p, 9, 1, 1, 1, 0, 8192);
+        check(p.listener.ledger.take() && p.listener.ledger.whole(), "one page is the whole ledger");
         int n = MessageHeaderEncoder.ENCODED_LENGTH + new FeedPositionReportEncoder().wrapAndApplyHeader(BUF, 0, HDR).correlationId(5)
                 .consumePosition(4096).lastAppliedTradeId(77).journalEnabled(BoolFlag.TRUE).meEpoch(7506L).lastAppliedJournalSeq(321)
                 .feedHalted(BoolFlag.TRUE).haltReason(FeedHaltReason.SOURCE_SCHEMA).encodedLength();
@@ -929,8 +929,10 @@ public final class CoreProbeTest {
         String line = p.moneyDumpLine();
         check(line.contains("\"meEpoch\":7506") && line.contains("\"lastAppliedJournalSeq\":321") && line.contains("\"feedHalted\":true")
                 && line.contains("\"haltReason\":\"SOURCE_SCHEMA\""), "money-dump halt fields missing: " + line);
-        check(line.contains("\"consumePosition\":4096") && line.contains("\"lastAppliedTradeId\":77") && line.contains("\"journalEnabled\":true"),
-                "money-dump lost a v6 field: " + line);
+        check(line.contains("\"consumePosition\":8193") && line.contains("\"lastAppliedTradeId\":8194")
+                && line.contains("\"balances\":[{\"user\":1,\"asset\":0,\"available\":40,\"locked\":2}],\"holds\":[{\"order\":7,\"user\":1,\"asset\":0,\"remaining\":2}]")
+                && line.contains("\"asOfLogPosition\":8192") && line.contains("\"journalEnabled\":true"),
+                "money-dump lost a ledger field: " + line);
         n = MessageHeaderEncoder.ENCODED_LENGTH + new FeedPositionReportEncoder().wrapAndApplyHeader(BUF, 0, HDR).correlationId(5)
                 .consumePosition(9).lastAppliedTradeId(3).journalEnabled(BoolFlag.FALSE).meEpoch(8L).lastAppliedJournalSeq(2)
                 .feedHalted(BoolFlag.FALSE).haltReason(FeedHaltReason.NONE).encodedLength();
@@ -939,6 +941,97 @@ public final class CoreProbeTest {
         check(line.contains("\"meEpoch\":8") && line.contains("\"feedHalted\":false") && line.contains("\"haltReason\":\"NONE\""),
                 "a running feed does not export feedHalted false / NONE: " + line);
         check(!line.contains("SOURCE_SCHEMA"), "the later report did not replace the earlier one");
+    }
+
+    /** users {id, balances, holds}, balances {user, asset, available, locked}, holds {order, user, asset, remaining}. */
+    private static void ledgerPage(final CoreProbe p, final long corr, final long[][] users, final long[][] balances,
+                                   final long[][] holds) {
+        final LedgerPageEncoder e = new LedgerPageEncoder().wrapAndApplyHeader(BUF, 0, HDR).correlationId(corr);
+        final LedgerPageEncoder.UsersEncoder u = e.usersCount(users.length);
+        for (final long[] r : users) u.next().userId(r[0]).balances((int) r[1]).holds((int) r[2]);
+        final LedgerPageEncoder.BalancesEncoder b = e.balancesCount(balances.length);
+        for (final long[] r : balances) b.next().userId(r[0]).assetId((int) r[1]).available(r[2]).locked(r[3]);
+        final LedgerPageEncoder.HoldsEncoder h = e.holdsCount(holds.length);
+        for (final long[] r : holds) h.next().orderId(r[0]).userId(r[1]).assetId((int) r[2]).remaining(r[3]);
+        p.listener.onMessage(1, 1, BUF, 0, MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength(), null);
+    }
+
+    private static void ledgerEnd(final CoreProbe p, final long corr, final int users, final int balances, final int holds,
+                                  final long next, final long position) {
+        final LedgerPageEndEncoder e = new LedgerPageEndEncoder().wrapAndApplyHeader(BUF, 0, HDR).correlationId(corr).users(users)
+                .balances(balances).holds(holds).nextUserId(next).asOfLogPosition(position).ledgerChangedAt(position)
+                .consumePosition(position + 1).lastAppliedTradeId(position + 2).journalSeq(1);
+        p.listener.onMessage(1, 1, BUF, 0, MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength(), null);
+    }
+
+    private static CoreProbe ledgerProbe() {
+        final CoreProbe p = new CoreProbe();
+        p.listener = p.new Listener();
+        p.listener.ledger = new CoreProbe.LedgerPages(2, new int[]{3, 8});
+        return p;
+    }
+
+    private static void ledgerChanged() {
+        final CoreProbe p = ledgerProbe();
+        final CoreProbe.LedgerPages l = p.listener.ledger;
+        l.ask(1);
+        check(l.changedSince == 0 && l.afterUserId == 0 && l.maxRows() == 2, "the first page asks for every user");
+        ledgerPage(p, 1, new long[][]{{1, 1, 0}}, new long[][]{{1, 0, 100, 0}}, new long[][]{});
+        ledgerEnd(p, 1, 1, 1, 0, 1, 1000);
+        check(l.take() && !l.whole() && l.afterUserId == 1, "a page with a next one is not the whole ledger");
+        l.ask(2);   // user 1 pays user 2 between the pages: the pages alone would count the 30 twice
+        ledgerPage(p, 2, new long[][]{{2, 1, 1}, {3, 1, 0}}, new long[][]{{2, 0, 30, 5}, {3, 0, 1, 0}}, new long[][]{{9, 2, 0, 5}});
+        ledgerEnd(p, 2, 2, 2, 1, 0, 1100);
+        check(l.take() && !l.whole() && l.changedSince == 1000 && l.afterUserId == 0 && l.maxRows() == 3,
+                "the next round asks from the start for what changed after the first page");
+        l.ask(3);
+        ledgerPage(p, 3, new long[][]{{1, 1, 0}, {3, 0, 0}}, new long[][]{{1, 0, 70, 0}}, new long[][]{});
+        ledgerEnd(p, 3, 2, 1, 0, 3, 1200);
+        check(l.take() && !l.whole() && l.afterUserId == 3, "a second round of two pages is not one moment either");
+        l.ask(4);
+        ledgerEnd(p, 4, 0, 0, 0, 0, 1300);
+        check(l.take() && !l.whole() && l.changedSince == 1200 && l.maxRows() == 8, "a third round");
+        l.ask(5);
+        ledgerPage(p, 5, new long[][]{{2, 1, 0}}, new long[][]{{2, 0, 35, 0}}, new long[][]{});
+        ledgerEnd(p, 5, 1, 1, 0, 0, 1400);
+        check(l.take() && l.whole() && l.asOfLogPosition == 1400, "one answer ends the read at its position");
+        check(l.balances().equals(List.of("{\"user\":1,\"asset\":0,\"available\":70,\"locked\":0}",
+                "{\"user\":2,\"asset\":0,\"available\":35,\"locked\":0}")) && l.holds().isEmpty(),
+                "the changed users replace what was read, one with nothing left goes: " + l.balances() + l.holds());
+    }
+
+    private static void ledgerLostFrame() {
+        final CoreProbe p = ledgerProbe();
+        final CoreProbe.LedgerPages l = p.listener.ledger;
+        l.ask(1);
+        ledgerPage(p, 1, new long[][]{{1, 1, 1}}, new long[][]{{1, 0, 100, 0}}, new long[][]{});
+        ledgerEnd(p, 1, 1, 1, 1, 0, 1000);   // the frame with the hold is lost
+        check(!l.take() && !l.whole() && l.balances().isEmpty(), "a page with a lost hold is not taken");
+        l.ask(2);
+        ledgerEnd(p, 2, 1, 1, 0, 0, 1000);   // the frame with the user is lost
+        check(!l.take(), "a page with a lost user is not taken");
+        l.ask(3);
+        ledgerPage(p, 3, new long[][]{{1, 1, 0}}, new long[][]{{1, 0, 100, 0}}, new long[][]{});
+        check(!l.take(), "a page without its end is not taken");
+        l.ask(4);
+        ledgerPage(p, 4, new long[][]{{1, 1, 0}}, new long[][]{{1, 0, 100, 0}}, new long[][]{});
+        ledgerEnd(p, 4, 1, 1, 0, 0, 1000);
+        check(l.take() && l.whole() && l.balances().size() == 1, "the whole answer is taken once");
+    }
+
+    private static void ledgerOlderRequest() {
+        final CoreProbe p = ledgerProbe();
+        final CoreProbe.LedgerPages l = p.listener.ledger;
+        l.ask(1);
+        ledgerPage(p, 1, new long[][]{{1, 1, 0}}, new long[][]{{1, 0, 100, 0}}, new long[][]{});
+        l.ask(2);
+        ledgerEnd(p, 1, 1, 1, 0, 0, 1000);   // the end of the request that was given up
+        check(!l.answered && !l.take(), "an answer to an older request ends nothing");
+        ledgerPage(p, 1, new long[][]{{4, 1, 0}}, new long[][]{{4, 0, 9, 0}}, new long[][]{});
+        ledgerPage(p, 2, new long[][]{{1, 1, 0}}, new long[][]{{1, 0, 60, 0}}, new long[][]{});
+        ledgerEnd(p, 2, 1, 1, 0, 0, 1100);
+        check(l.take() && l.whole() && l.balances().equals(List.of("{\"user\":1,\"asset\":0,\"available\":60,\"locked\":0}")),
+                "only the rows of the newest request count: " + l.balances());
     }
 
     private static void listenerRoutes() {
@@ -1101,8 +1194,8 @@ public final class CoreProbeTest {
         p.listener = p.new Listener();
         p.listener.expectCorrelation = 6;
         final CoreConfigReportEncoder e = new CoreConfigReportEncoder().wrapAndApplyHeader(BUF, 0, HDR).correlationId(6)
-                .configVersion(1).behaviorVersion(4).maxWireVersion(12).limitsVersion(0).requestTtlMs(900_000).requestPerUserCap(256)
-                .orderEventRingCapacity(65_536).gateState(GateState.OPEN).asOfLogPosition(128).genesisId(4242424242424242L);
+                .configVersion(1).behaviorVersion(4).maxWireVersion(12).limitsVersion(1).orderRequestTtlMs(60_000).moneyRequestTtlMs(900_000)
+                .orderEventRingCapacity(65_536).maxRememberedRequests(200_000).maxUsers(20_000).maxOpenOrders(30_000).gateState(GateState.OPEN).asOfLogPosition(128).genesisId(4242424242424242L);
         e.gateReasons().clear();
         final CoreConfigReportEncoder.MarketsEncoder m = e.marketsCount(1).next().marketId(1).symbol("BTC-USD").baseAssetId(1)
                 .quoteAssetId(0).tickSize(1).minPrice(1).maxPrice(100).lotSize(1).minQuantity(1).maxQuantity(10).minNotional(0)
@@ -1111,7 +1204,9 @@ public final class CoreProbeTest {
         e.assetsCount(1).next().assetId(0).code("USD").scale((short) 8);
         p.listener.onMessage(1, 1, BUF, 0, MessageHeaderEncoder.ENCODED_LENGTH + e.encodedLength(), null);
         final String row = p.rows.size() == 1 ? p.rows.get(0) : "";
-        check(row.contains("\"requestTtlMs\":900000") && row.contains("\"requestPerUserCap\":256")
+        check(row.contains("\"orderRequestTtlMs\":60000") && row.contains("\"moneyRequestTtlMs\":900000")
+                && row.contains("\"maxRememberedRequests\":200000") && row.contains("\"maxUsers\":20000")
+                && row.contains("\"maxOpenOrders\":30000")
                 && row.contains("\"orderEventRingCapacity\":65536") && row.contains("\"symbol\":\"BTC-USD\"")
                 && row.contains("\"minQuantity\":1") && row.contains("\"riskConfigVersion\":2") && row.contains("\"code\":\"USD\"")
                 && row.contains("\"gateState\":\"OPEN\"") && row.contains("\"genesisId\":4242424242424242")

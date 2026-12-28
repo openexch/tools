@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import com.openexchange.core.application.engine.order.RequestTable;
 import com.openexchange.core.auth.CoreCredentials;
 import com.openexchange.core.domain.Asset;
 import com.openexchange.core.domain.Market;
@@ -40,8 +39,8 @@ import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 
 /**
- * Core probe: the fixture's only client of the OMS + ledger core (money-schema v9: the version of the core jar it is
- * compiled against, the cut's jar).
+ * Core probe: the fixture's only client of the OMS + ledger core. Its money schema is the one of the core jar it is
+ * compiled against, the cut's jar.
  * Compiled separately against the frozen core jar and run with it on the class path; never linked into a
  * product artifact. One verb per process, one authenticated session, one JSON line on stdout (the LAST
  * line starting with '{' is the verb's answer; other lines are human-readable summaries).
@@ -267,7 +266,7 @@ public final class CoreProbe {
                 return funding(story);   // a plan, no cluster: the fixture executes it through `deposit` (6)
             }
             if (story != null) {
-                new Story(story, new RealClock(), null, m -> { });   // the plan's own refusals (per-user cap) before any session
+                new Story(story, new RealClock(), null, m -> { });   // the plan's own refusals before any session
             }
             final CoreCredentials credentials = CoreCredentials.fromSpec(env("CORE_AUTH_CREDENTIAL"));
             if (!"1".equals(args.remove("negative"))) {
@@ -498,7 +497,8 @@ public final class CoreProbe {
         offer(HEADER + new SetMoneyJournalEncoder().wrapAndApplyHeader(buffer, 0, headerEncoder).correlationId(c)
                 .enabled(on ? BoolFlag.TRUE : BoolFlag.FALSE).encodedLength());
         final long query = corr();
-        offer(HEADER + new QueryFeedPositionEncoder().wrapAndApplyHeader(buffer, 0, headerEncoder).correlationId(query).encodedLength());
+        offer(HEADER + new QueryFeedPositionEncoder().wrapAndApplyHeader(buffer, 0, headerEncoder).correlationId(query)
+                .differingDuplicatesSeen(-1).encodedLength());
         listener.expectCorrelation = query;
         await(t -> t == FeedPositionReportDecoder.TEMPLATE_ID);
         listener.refused = listener.journalEnabled != on;
@@ -665,36 +665,63 @@ public final class CoreProbe {
 
     private int coreLimits() {
         offer(HEADER + new CoreLimitsSetEncoder().wrapAndApplyHeader(buffer, 0, headerEncoder)
-                .correlationId(listener.expectCorrelation = corr()).configVersion(num("version")).requestTtlMs(num("ttl_ms"))
-                .requestPerUserCap((int) num("cap")).orderEventRingCapacity((int) num("ring")).encodedLength());
+                .correlationId(listener.expectCorrelation = corr()).configVersion(num("version"))
+                .orderRequestTtlMs(num("order_ttl_ms")).moneyRequestTtlMs(num("money_ttl_ms")).orderEventRingCapacity((int) num("ring"))
+                .maxRememberedRequests((int) num("requests")).maxUsers((int) num("users")).maxOpenOrders((int) num("open_orders"))
+                .encodedLength());
         await(t -> t == AdminAckDecoder.TEMPLATE_ID || t == OrderRejectDecoder.TEMPLATE_ID);
         listener.refused = listener.refused || listener.lastAdminResult.equals("REJECTED") || listener.lastAdminResult.equals("STALE");
         return print("core-limits");
     }
 
     private int moneyDump() {
-        listener.balanceCorr = corr();
-        listener.holdCorr = corr();
+        final LedgerPages ledger = new LedgerPages(LedgerPages.PAGE_ROWS, LedgerPages.CHANGED_ROWS);
+        listener.ledger = ledger;
+        final long deadline = System.currentTimeMillis() + DEADLINE_MS;
+        final BackoffIdleStrategy idle = new BackoffIdleStrategy();
+        while (!ledger.whole()) {
+            final long askedAt = System.currentTimeMillis();
+            if (askedAt > deadline) {
+                throw new IllegalStateException("no whole ledger before the deadline " + ledger.progress());
+            }
+            ledger.ask(corr());
+            offer(HEADER + new RequestLedgerPageEncoder().wrapAndApplyHeader(buffer, 0, headerEncoder)
+                    .correlationId(ledger.correlationId).changedSince(ledger.changedSince).afterUserId(ledger.afterUserId)
+                    .maxRows(ledger.maxRows()).encodedLength());
+            listener.nextPage();
+            listener.expectCorrelation = ledger.correlationId;   // an OrderReject of this page
+            done = t -> t == OrderRejectDecoder.TEMPLATE_ID;
+            while (!ledger.answered && !listener.finished && System.currentTimeMillis() - askedAt < LedgerPages.ANSWER_MS) {
+                idle.idle(service());
+            }
+            if (listener.finished) {
+                return print("money-dump");
+            }
+            ledger.take();   // a page with rows missing, or none: the loop asks for it again
+        }
+        listener.nextPage();
         listener.expectCorrelation = corr();
-        offer(HEADER + new RequestBalanceSnapshotEncoder().wrapAndApplyHeader(buffer, 0, headerEncoder).correlationId(listener.balanceCorr).encodedLength());
-        offer(HEADER + new RequestHoldSnapshotEncoder().wrapAndApplyHeader(buffer, 0, headerEncoder).correlationId(listener.holdCorr).encodedLength());
-        offer(HEADER + new QueryFeedPositionEncoder().wrapAndApplyHeader(buffer, 0, headerEncoder).correlationId(listener.expectCorrelation).encodedLength());
-        await(t -> listener.balancesEnd && listener.holdsEnd && listener.positionSeen);
+        offer(HEADER + new QueryFeedPositionEncoder().wrapAndApplyHeader(buffer, 0, headerEncoder)
+                .correlationId(listener.expectCorrelation).differingDuplicatesSeen(-1).encodedLength());
+        await(t -> t == FeedPositionReportDecoder.TEMPLATE_ID);
         System.out.println(moneyDumpLine());
         return 0;
     }
 
     /**
-     * The money-dump answer. The four v7 FeedPositionReport fields the decoder already reads past
+     * The money-dump answer: the ledger, consumePosition and lastAppliedTradeId are of one log position,
+     * {@code asOfLogPosition}; the rest is from a FeedPositionReport read after it. The four v7 FeedPositionReport fields the decoder already reads past
      * are exported as {@code meEpoch} (the ME epoch the core is bound to), {@code lastAppliedJournalSeq} (the feed
      * cursor), {@code feedHalted} and {@code haltReason} (the FeedHaltReason name); the fixture maps them to
      * {@code core.bound_me_epoch / feed_cursor / feed_halted / halt_reason}.
      */
     String moneyDumpLine() {
         final StringBuilder sb = new StringBuilder("{\"verb\":\"money-dump\",\"balances\":[");
-        sb.append(String.join(",", listener.balances.values())).append("],\"holds\":[");
-        sb.append(String.join(",", listener.holds.values())).append("],\"consumePosition\":").append(listener.consumePosition)
-                .append(",\"lastAppliedTradeId\":").append(listener.lastAppliedTradeId)
+        final LedgerPages ledger = listener.ledger;
+        sb.append(String.join(",", ledger.balances())).append("],\"holds\":[");
+        sb.append(String.join(",", ledger.holds())).append("],\"consumePosition\":").append(ledger.consumePosition)
+                .append(",\"lastAppliedTradeId\":").append(ledger.lastAppliedTradeId)
+                .append(",\"asOfLogPosition\":").append(ledger.asOfLogPosition)
                 .append(",\"journalEnabled\":").append(listener.journalEnabled)
                 .append(",\"meEpoch\":").append(listener.meEpoch)
                 .append(",\"lastAppliedJournalSeq\":").append(listener.lastAppliedJournalSeq)
@@ -1297,7 +1324,6 @@ public final class CoreProbe {
             } else {
                 planA02();
             }
-            checkPerUserCap();
         }
 
         /** requestId high word: (15 << 40) | script << 32 | seed; the low word is the row id (unique per JVM). */
@@ -1308,7 +1334,7 @@ public final class CoreProbe {
         /**
          * The deposit table of the users (6 `funding`): per user USD and the base asset of every market the funded
          * script trades (a01-mix: BTC; a02-lifecycle: the bases of markets 1..5), one deposit each. Fixed amounts far
-         * above any plan's holds: a01 at the per-user cap holds at most 256 x 3 x 99.99 USD or 256 x 3 BTC.
+         * above any plan's holds: a01 with 256 creates of one user holds at most 256 x 3 x 99.99 USD or 256 x 3 BTC.
          */
         static List<Map<String, Object>> fundingPlan(final StoryConfig cfg) {
             final long high = requestHigh(cfg);
@@ -1414,7 +1440,7 @@ public final class CoreProbe {
         /**
          * a03-fill: phase 1 is rate x fill_s non-crossing LIMIT GTC creates on market 1 (users at even positions BUY
          * 80.00..84.99, odd positions SELL 95.00..99.99: the a01 resting bands, never crossing), no cancels. Phase 3
-         * (rate x reopen_s creates of the same shape) is planned now, so the per-user cap sees it, and released at run
+         * (rate x reopen_s creates of the same shape) is planned now and released at run
          * time. The fixture signals through files in {@code signal_dir}: {@code capacity_closed} when the tap shows
          * [SUSPENDED, ME_CAPACITY], {@code capacity_open} when it shows [OPEN, ADMIN] after the swap.
          */
@@ -1712,35 +1738,6 @@ public final class CoreProbe {
                                 "GTC", cents * CENT, qty);
                         timeline.add(t);
                     }
-                }
-            }
-        }
-
-        /**
-         * RequestTable.DEFAULT_PER_USER_CAP (256 retained requests per user, TTL 15 min): refused before sending. The cap is
-         * the genesis value of the core's limits record; the fixture never sends CoreLimitsSet, so it stays in force.
-         */
-        private void checkPerUserCap() {
-            final Map<Long, Integer> perUser = new TreeMap<>();
-            for (final Timed t : timeline) {
-                final long user = t.create != null ? t.create.user : cfg.users[t.cancelIndex % cfg.users.length];
-                perUser.merge(user, 1, Integer::sum);
-            }
-            for (final Timed t : reopenPlan) {
-                perUser.merge(t.create.user, 1, Integer::sum);
-            }
-            for (final Step s : steps) {
-                if (s.op.equals("create")) {
-                    perUser.merge(s.spec.user, 1, Integer::sum);
-                } else if (s.op.equals("amend") || s.op.equals("cancel")) {
-                    perUser.merge(handleUser(s.target), 1, Integer::sum);
-                }
-            }
-            for (final Map.Entry<Long, Integer> e : perUser.entrySet()) {
-                if (e.getValue() > RequestTable.DEFAULT_PER_USER_CAP) {
-                    throw new IllegalArgumentException("story " + cfg.script + " plans " + e.getValue() + " requests for user "
-                            + e.getKey() + "; the core retains at most " + RequestTable.DEFAULT_PER_USER_CAP
-                            + " per user (RequestTable.DEFAULT_PER_USER_CAP): pass more users");
                 }
             }
         }
@@ -2395,14 +2392,150 @@ public final class CoreProbe {
 
     // ------------------------------------------------------------------ egress
 
+    /**
+     * The whole ledger at ONE log position, read in pages while money may move. The first round reads every user; each
+     * next round asks for the users that changed after the first page of the round before and puts them in place of what
+     * was read. A round that is one answer ends the read: the ledger is the one at that answer's position. A page
+     * counts only with every row the core counted; one with a lost frame (a leader change) is asked for again.
+     */
+    static final class LedgerPages {
+        static final int PAGE_ROWS = 4_096;
+        static final int[] CHANGED_ROWS = {65_536, 65_536, 131_072, 262_144};
+        static final long ANSWER_MS = 3_000;
+
+        private static final class User {
+            final int balanceCount, holdCount;
+            final List<String> balances = new ArrayList<>(), holds = new ArrayList<>();
+
+            User(final int balanceCount, final int holdCount) {
+                this.balanceCount = balanceCount;
+                this.holdCount = holdCount;
+            }
+        }
+
+        private final int pageRows;
+        private final int[] changedRows;
+        private final TreeMap<Long, User> users = new TreeMap<>();
+        private final Map<Long, User> received = new HashMap<>();
+        private int round, pages;
+        private int endUsers, endBalances, endHolds;
+        private long nextUserId, endPosition, endConsume, endTrade, roundStart;
+        private boolean whole;
+        long correlationId, changedSince, afterUserId;
+        long asOfLogPosition, consumePosition, lastAppliedTradeId;
+        boolean answered;
+
+        LedgerPages(final int pageRows, final int[] changedRows) {
+            this.pageRows = pageRows;
+            this.changedRows = changedRows;
+        }
+
+        boolean whole() {
+            return whole;
+        }
+
+        int maxRows() {
+            return round == 0 ? pageRows : changedRows[Math.min(round, changedRows.length) - 1];
+        }
+
+        /** A new request for the page that is due: rows of an earlier one no longer count. */
+        void ask(final long correlation) {
+            correlationId = correlation;
+            answered = false;
+            received.clear();
+        }
+
+        void onPage(final LedgerPageDecoder p) {
+            if (p.correlationId() != correlationId || answered) return;
+            for (final LedgerPageDecoder.UsersDecoder u : p.users()) {
+                received.put(u.userId(), new User(u.balances(), u.holds()));
+            }
+            // a row whose user is not here belongs to a lost frame: complete() then fails on the counts
+            for (final LedgerPageDecoder.BalancesDecoder b : p.balances()) {
+                final User u = received.get(b.userId());
+                if (u != null) {
+                    u.balances.add("{\"user\":" + b.userId() + ",\"asset\":" + b.assetId() + ",\"available\":" + b.available()
+                            + ",\"locked\":" + b.locked() + "}");
+                }
+            }
+            for (final LedgerPageDecoder.HoldsDecoder h : p.holds()) {
+                final User u = received.get(h.userId());
+                if (u != null) {
+                    u.holds.add("{\"order\":" + h.orderId() + ",\"user\":" + h.userId() + ",\"asset\":" + h.assetId()
+                            + ",\"remaining\":" + h.remaining() + "}");
+                }
+            }
+        }
+
+        void onEnd(final LedgerPageEndDecoder e) {
+            if (e.correlationId() != correlationId || answered) return;
+            answered = true;
+            endUsers = e.users();
+            endBalances = e.balances();
+            endHolds = e.holds();
+            nextUserId = e.nextUserId();
+            endPosition = e.asOfLogPosition();
+            endConsume = e.consumePosition();
+            endTrade = e.lastAppliedTradeId();
+        }
+
+        private boolean complete() {
+            int balances = 0, holds = 0;
+            for (final User u : received.values()) {
+                if (u.balances.size() != u.balanceCount || u.holds.size() != u.holdCount) return false;
+                balances += u.balanceCount;
+                holds += u.holdCount;
+            }
+            return answered && received.size() == endUsers && balances == endBalances && holds == endHolds;
+        }
+
+        /** Takes the page asked for last when it is complete, and says what to ask next. */
+        boolean take() {
+            if (!complete()) return false;
+            received.forEach((id, u) -> {
+                if (u.balances.isEmpty() && u.holds.isEmpty()) {
+                    users.remove(id);
+                } else {
+                    users.put(id, u);
+                }
+            });
+            asOfLogPosition = endPosition;
+            consumePosition = endConsume;
+            lastAppliedTradeId = endTrade;
+            if (pages++ == 0) {
+                roundStart = endPosition;
+            }
+            afterUserId = nextUserId;
+            if (nextUserId == 0L) {
+                whole = pages == 1;
+                changedSince = roundStart;
+                round++;
+                pages = 0;
+            }
+            return true;
+        }
+
+        List<String> balances() {
+            return users.values().stream().flatMap(u -> u.balances.stream()).toList();
+        }
+
+        List<String> holds() {
+            return users.values().stream().flatMap(u -> u.holds.stream()).toList();
+        }
+
+        String progress() {
+            return "(users=" + users.size() + " round=" + round + " asOfLogPosition=" + asOfLogPosition + ")";
+        }
+    }
+
     final class Listener implements EgressListener {
         long expectCorrelation;
         boolean finished;
         boolean refused;
         String lastAdminResult = "";
         long nextOrderId;
-        long balanceCorr, holdCorr;
-        boolean balancesEnd, holdsEnd, positionSeen, journalEnabled;
+        LedgerPages ledger;          // money-dump
+        boolean journalEnabled;
         long consumePosition, lastAppliedTradeId;
         /** v7 FeedPositionReport: the bound ME epoch, the feed cursor and the halt latch. */
         long meEpoch, lastAppliedJournalSeq;
@@ -2416,8 +2549,6 @@ public final class CoreProbe {
         boolean reregister;
         EventReplay replay;
         boolean fullRows;            // order-events fields=full
-        final Map<String, String> balances = new java.util.LinkedHashMap<>();
-        final Map<Long, String> holds = new java.util.LinkedHashMap<>();
 
         void reset() {
             nextPage();
@@ -2528,7 +2659,6 @@ public final class CoreProbe {
                     lastAppliedJournalSeq = d.lastAppliedJournalSeq();
                     feedHalted = d.feedHalted() == BoolFlag.TRUE;
                     haltReason = d.haltReason().name();
-                    positionSeen = true;
                     rows.add("{\"t\":\"FeedPositionReport\",\"consumePosition\":" + consumePosition + ",\"lastAppliedTradeId\":"
                             + lastAppliedTradeId + ",\"journalEnabled\":" + journalEnabled + ",\"meEpoch\":" + meEpoch
                             + ",\"lastAppliedJournalSeq\":" + lastAppliedJournalSeq + ",\"feedHalted\":" + feedHalted
@@ -2555,40 +2685,14 @@ public final class CoreProbe {
                     nextOrderId = d.nextOrderId();
                     finish(t);
                 }
-                case BalanceUpdateDecoder.TEMPLATE_ID -> {
-                    if (balancesEnd) return;
-                    final BalanceUpdateDecoder d = new BalanceUpdateDecoder().wrapAndApplyHeader(b, offset, header);
-                    balance(d.userId(), d.assetId(), d.available(), d.locked());
-                }
-                case BalanceUpdateBatchDecoder.TEMPLATE_ID -> {
-                    if (balancesEnd) return;
-                    final BalanceUpdateBatchDecoder d = new BalanceUpdateBatchDecoder().wrapAndApplyHeader(b, offset, header);
-                    for (final BalanceUpdateBatchDecoder.UpdatesDecoder u : d.updates()) {
-                        balance(u.userId(), u.assetId(), u.available(), u.locked());
+                case LedgerPageDecoder.TEMPLATE_ID -> {
+                    if (ledger != null) {
+                        ledger.onPage(new LedgerPageDecoder().wrapAndApplyHeader(b, offset, header));
                     }
                 }
-                case BalanceSnapshotEndDecoder.TEMPLATE_ID -> {
-                    if (new BalanceSnapshotEndDecoder().wrapAndApplyHeader(b, offset, header).correlationId() == balanceCorr) {
-                        balancesEnd = true;
-                        finish(t);
-                    }
-                }
-                case HoldSnapshotEntryDecoder.TEMPLATE_ID -> {
-                    if (holdsEnd) return;
-                    final HoldSnapshotEntryDecoder d = new HoldSnapshotEntryDecoder().wrapAndApplyHeader(b, offset, header);
-                    hold(d.orderId(), d.userId(), d.assetId(), d.remaining());
-                }
-                case HoldSnapshotBatchDecoder.TEMPLATE_ID -> {
-                    if (holdsEnd) return;
-                    final HoldSnapshotBatchDecoder d = new HoldSnapshotBatchDecoder().wrapAndApplyHeader(b, offset, header);
-                    for (final HoldSnapshotBatchDecoder.HoldsDecoder h : d.holds()) {
-                        hold(h.orderId(), h.userId(), h.assetId(), h.remaining());
-                    }
-                }
-                case HoldSnapshotEndDecoder.TEMPLATE_ID -> {
-                    if (new HoldSnapshotEndDecoder().wrapAndApplyHeader(b, offset, header).correlationId() == holdCorr) {
-                        holdsEnd = true;
-                        finish(t);
+                case LedgerPageEndDecoder.TEMPLATE_ID -> {
+                    if (ledger != null) {
+                        ledger.onEnd(new LedgerPageEndDecoder().wrapAndApplyHeader(b, offset, header));
                     }
                 }
                 case MeDispatchDecoder.TEMPLATE_ID -> {
@@ -2697,15 +2801,6 @@ public final class CoreProbe {
             }
         }
 
-        private void balance(final long user, final int asset, final long available, final long locked) {
-            balances.put(user + ":" + asset, "{\"user\":" + user + ",\"asset\":" + asset + ",\"available\":" + available
-                    + ",\"locked\":" + locked + "}");
-        }
-
-        private void hold(final long order, final long user, final int asset, final long remaining) {
-            holds.put(order, "{\"order\":" + order + ",\"user\":" + user + ",\"asset\":" + asset + ",\"remaining\":" + remaining + "}");
-        }
-
         private String dispatch(final long seq, final long high, final long low, final String kind, final long user,
                                 final long order, final long oldLeg, final int market, final long price, final long qty,
                                 final long budget, final long at) {
@@ -2797,8 +2892,11 @@ public final class CoreProbe {
         private String configReportRow(final CoreConfigReportDecoder d) {
             final StringBuilder sb = new StringBuilder("{\"t\":\"CoreConfigReport\",\"configVersion\":").append(d.configVersion())
                     .append(",\"behaviorVersion\":").append(d.behaviorVersion()).append(",\"limitsVersion\":").append(d.limitsVersion())
-                    .append(",\"requestTtlMs\":").append(d.requestTtlMs()).append(",\"requestPerUserCap\":").append(d.requestPerUserCap())
+                    .append(",\"orderRequestTtlMs\":").append(d.orderRequestTtlMs())
+                    .append(",\"moneyRequestTtlMs\":").append(d.moneyRequestTtlMs())
                     .append(",\"orderEventRingCapacity\":").append(d.orderEventRingCapacity())
+                    .append(",\"maxRememberedRequests\":").append(d.maxRememberedRequests())
+                    .append(",\"maxUsers\":").append(d.maxUsers()).append(",\"maxOpenOrders\":").append(d.maxOpenOrders())
                     .append(",\"genesisId\":").append(d.genesisId()).append(",\"maxWireVersion\":").append(d.maxWireVersion())
                     .append(",\"gateState\":").append(q(d.gateState().name())).append(",\"gateReasons\":").append(d.gateReasons().getRaw())
                     .append(",\"asOfLogPosition\":").append(d.asOfLogPosition()).append(",\"markets\":[");

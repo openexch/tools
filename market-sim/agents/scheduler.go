@@ -14,12 +14,11 @@ import (
 // All agent state is confined to this goroutine; external inputs (user-WS
 // order events) arrive through the Fills channel and are drained here.
 type Scheduler struct {
-	Symbol     string
-	Makers     []*Maker
-	Takers     []*Taker
-	Noise      []*Noise
-	Depth      []*Depth
-	Stabilizer *Stabilizer // liquidity backstop; nil = disabled
+	Symbol string
+	Makers []*Maker
+	Takers []*Taker
+	Noise  []*Noise
+	Depth  []*Depth
 
 	// Fills receives pushed OrderResponse events for this market's maker
 	// bots (fed by oms.UserWS followers in run.go).
@@ -77,9 +76,6 @@ func (s *Scheduler) Step(ctx context.Context, now time.Time) {
 			m.Reconcile(ctx)
 		}
 	}
-	if s.Stabilizer != nil && s.Stabilizer.Due(now) {
-		s.Stabilizer.Step(ctx)
-	}
 	for _, t := range s.Takers {
 		t.Tick(ctx, TickInterval)
 	}
@@ -116,13 +112,9 @@ func (s *Scheduler) drainFills() {
 				for _, d := range s.Depth {
 					if d.Bot == o.UserID {
 						d.OnOrderEvent(o)
-						routed = true
 						break
 					}
 				}
-			}
-			if !routed && s.Stabilizer != nil && s.Stabilizer.Bot == o.UserID {
-				s.Stabilizer.OnOrderEvent(o)
 			}
 		default:
 			return
@@ -147,9 +139,6 @@ func (s *Scheduler) Stop(cleanupBudget time.Duration) {
 	}
 	for _, d := range s.Depth {
 		d.CancelAll(ctx)
-	}
-	if s.Stabilizer != nil {
-		s.Stabilizer.CancelAll(ctx)
 	}
 	log.Printf("[scheduler %s] stopped, quotes cleared", s.Symbol)
 }

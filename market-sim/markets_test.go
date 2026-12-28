@@ -72,18 +72,12 @@ func TestMarketTable(t *testing.T) {
 
 func TestSevenMarketUsersDoNotCollide(t *testing.T) {
 	cfg := installedSeven(t)
-	cfg.StabilizerEnabled = true
 	if err := cfg.checkUsers(); err != nil {
 		t.Fatal(err)
 	}
 	if bots := cfg.AllBots(); len(bots) != 70 || bots[0] != 900001 || bots[69] != 900070 {
 		t.Fatalf("bots %v", bots)
 	}
-	cfg.CanaryBot = cfg.StabilizerBot(6)
-	if cfg.checkUsers() == nil {
-		t.Fatal("accepted a canary that is also a stabilizer")
-	}
-	cfg = installedSeven(t)
 	cfg.BotsPerMarket = 200
 	if cfg.checkUsers() == nil {
 		t.Fatal("accepted a canary inside the bot pool")
@@ -339,8 +333,6 @@ func TestAgentOrdersFitTheMarket(t *testing.T) {
 				taker.Tick(ctx, time.Hour)
 			}
 			check("taker", sink.take())
-			agents.NewStabilizer(5, params, env).Step(ctx)
-			check("stabilizer", sink.take())
 		})
 	}
 }
@@ -370,7 +362,6 @@ func TestAgentsPauseOutsideTheMargin(t *testing.T) {
 	noise, taker := agents.NewNoise(3, params, env), agents.NewTaker(4, params, env)
 	agents.NewDepth(1, "BUY", params, env).Step(ctx)
 	agents.NewMaker(2, params, env).Step(ctx)
-	agents.NewStabilizer(5, params, env).Step(ctx)
 	for i := 0; i < 20; i++ {
 		noise.Step(ctx)
 		taker.Tick(ctx, time.Hour)

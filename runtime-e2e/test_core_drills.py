@@ -950,14 +950,14 @@ class TableTest(unittest.TestCase):
         for name in ('fwdrestart', 'fwdpause', 'driverkill'):
             self.assertEqual(cd.DRILLS[name]['cycles'], 2, name)
 
-    def test_plans_fit_the_per_user_cap_and_the_tap_covers_the_run(self):
+    def test_plans_spread_over_the_users_and_the_tap_covers_the_run(self):
         for name, spec in cd.DRILLS.items():
             story = spec['story']
             plan = cd.plan_for(spec, 1)
             self.assertEqual(plan['funding_for'], cd.funding_script(story))     # a03-fill funds as a01-mix
             if story['script'] == 'a01-mix':
                 requests = (story['rate'] + story['rate'] // 5) * story['seconds']
-                self.assertLessEqual(requests / len(story['users']), 256, name)    # A7 RequestTable.DEFAULT_PER_USER_CAP
+                self.assertLessEqual(requests / len(story['users']), 256, name)
                 self.assertEqual(len(story['users']) % 2, 0)
             self.assertGreaterEqual(plan['tap_ms'] / 1000, cd.story_seconds(story) + cd.PRE_BARRIER_S + 60, name)
             self.assertGreaterEqual(plan['risk']['per_sec'], 2 * story['rate'])
@@ -1808,7 +1808,7 @@ class BaseKindTableTest(unittest.TestCase):
             for line in spec['lines']:
                 self.assertIn(line, cd.LINES, (name, line))
 
-    def test_plans_fit_the_per_user_cap_and_size_the_tap(self):
+    def test_plans_spread_over_the_users_and_size_the_tap(self):
         for name in self.SCHEDULED:
             spec = cd.DRILLS[name]
             story = spec['story']

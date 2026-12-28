@@ -94,24 +94,35 @@ func (c *Config) checkCatalogCaps() error {
 	return nil
 }
 
-// verifyCatalog checks the complete gateway snapshot: every field that
-// GET /api/v2/markets reports must equal the simulator's table.
+// verifyCatalog checks the simulator's own markets in the gateway snapshot:
+// every field that GET /api/v2/markets reports for them must equal the
+// simulator's table. The gateway may list more markets and assets, a market
+// can be added while the exchange runs; they are not traded and not compared.
+// An ID, code or symbol listed twice is refused in any row.
 func (c *Config) verifyCatalog(got oms.MarketCatalog) error {
-	if len(got.Markets) != len(c.Markets) || len(got.Assets) != len(c.assetFloats()) {
-		return errors.New("gateway market or asset count differs from the installed catalog")
-	}
+	own := c.assetFloats()
 	assets := map[oms.ID]string{}
+	codes := map[string]bool{}
 	for _, a := range got.Assets {
-		if a.AssetID == nil || a.Code == "" || a.Scale != 8 || assets[*a.AssetID] != "" {
+		if a.AssetID == nil || a.Code == "" || assets[*a.AssetID] != "" || codes[a.Code] {
 			return errors.New("gateway reports an invalid or repeated asset")
 		}
+		if _, traded := own[int(*a.AssetID)]; traded && a.Scale != 8 {
+			return fmt.Errorf("asset %s has unsupported scale %d", a.Code, a.Scale)
+		}
+		codes[a.Code] = true
 		assets[*a.AssetID] = a.Code
 	}
 	markets := map[oms.ID]oms.MarketInfo{}
+	symbols := map[string]bool{}
 	for _, row := range got.Markets {
 		if _, dup := markets[row.MarketID]; dup {
 			return fmt.Errorf("gateway repeats market ID %d", row.MarketID)
 		}
+		if symbols[row.Symbol] {
+			return fmt.Errorf("gateway repeats market symbol %s", row.Symbol)
+		}
+		symbols[row.Symbol] = true
 		markets[row.MarketID] = row
 	}
 	for _, m := range c.Markets {

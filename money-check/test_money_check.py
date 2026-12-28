@@ -46,7 +46,7 @@ class PackageStatement(unittest.TestCase):
     def test_describe_states_the_constants(self):
         self.assertEqual(self.describe(), {
             "provides": {"market-catalog": 1},
-            "requires": {"money-wire": [12, 12], "bridge-cli": [1, 1], "engine-http": [1, 1], "money-read-db": [2, 2]},
+            "requires": {"money-wire": [15, 15], "bridge-cli": [2, 2], "engine-http": [1, 1], "money-read-db": [2, 2]},
             "moneySchemaSha256": core_expected.MONEY_SCHEMA["sha256"],
             "settings": ["MONEY_CHECK_STABLE_RETRIES", "MONEY_CHECK_STABLE_WAIT_MS"],
         })
@@ -265,7 +265,8 @@ M = 10 ** 8
 def dump_doc(balances, holds, consume=10, trade=5):
     return {"balances": [{"userId": u, "assetId": a, "available": av, "locked": lk} for u, a, av, lk in balances],
             "holds": [{"orderId": o, "userId": u, "assetId": a, "remaining": r} for o, u, a, r in holds],
-            "consumePosition": consume, "lastAppliedTradeId": trade}
+            "consumePosition": consume, "lastAppliedTradeId": trade, "journalSeq": 9, "asOfLogPosition": 8192,
+            "ledgerChangedAt": 4096}
 
 
 def order(oid, user, side, price, qty, filled=0, status="NEW", typ="LIMIT", hold_amount=None):
@@ -558,6 +559,22 @@ class CoreExpectedSide(unittest.TestCase):
         self.assertEqual(str(caught.exception), "unreachable core reported as clean")
         print("\nCONTROL unreachable mapped to clean ->", caught.exception)
 
+    def test_a_dump_that_did_not_settle_is_read_again(self):
+        core = FakeCore([CLEAN])
+        real, seen = core.run, []
+
+        def run(argv, **kw):
+            seen.append(argv[-1])
+            return Proc(5, "", "CoreDump: money moved faster than it could be read") if len(seen) == 1 else real(argv, **kw)
+        core.run = run
+        result, code, _ = sweep(core)
+        self.assertEqual((code, result["status"]), (0, "OK"))
+        self.assertEqual([a["stable"] for a in result["attempts"]], [False, True])
+
+    def test_a_dump_that_never_settles_is_unstable(self):
+        result, code, _ = sweep(FakeCore([CLEAN], dump_rc=5), retries=3)
+        self.assertEqual((code, result["status"]), (3, "UNSTABLE"))
+
     def test_control_coredump_exit_3_passed_through(self):
         def sweep_copy():
             core = FakeCore([CLEAN], dump_rc=3)
@@ -593,6 +610,7 @@ class StrictAnswers(unittest.TestCase):
         cases = {
             "an extra key": dict(d, verdict="exact"),
             "a missing key": {k: v for k, v in d.items() if k != "holds"},
+            "the answer of bridge-cli 1": {k: d[k] for k in ("balances", "holds", "consumePosition", "lastAppliedTradeId")},
             "an extra balance key": dict(d, balances=[dict(d["balances"][0], reserved=0)]),
             "a missing hold key": dict(d, holds=[{k: v for k, v in d["holds"][0].items() if k != "remaining"}]),
             "a string number": dict(d, balances=[dict(d["balances"][0], available="900")]),
@@ -798,6 +816,79 @@ class CatalogConservation(unittest.TestCase):
                 history(invalid)
 
 
+class MarketListing(unittest.TestCase):
+    """A market listed on a running core: one money journal row of movement type 5 with no asset and no amount, and the
+    catalog's asset count raised in the same transaction. The check's own statement runs on an in-memory database, so a
+    filter dropped from it fails here."""
+
+    def setUp(self):
+        import sqlite3
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.executescript(f"""
+CREATE TABLE money_journal (journal_seq INTEGER PRIMARY KEY, movement_type INTEGER NOT NULL, asset_id INTEGER, amount INTEGER);
+CREATE TABLE money_catalog (genesis_id INTEGER, asset_count INTEGER);
+CREATE TABLE money_journal_pruned (through_seq INTEGER, totals_unknown_through INTEGER);
+CREATE TABLE money_journal_pruned_totals (movement_type INTEGER, asset_id INTEGER, amount INTEGER, movements INTEGER);
+INSERT INTO money_catalog VALUES (71, 2);
+INSERT INTO money_journal_pruned VALUES (0, 0);
+INSERT INTO money_journal VALUES (1, 2, 0, {1005 * M}), (2, 2, 1, {10 * M}), (3, 3, 0, {5 * M});""")
+
+    def list_market(self, seq=4):
+        self.db.execute("INSERT INTO money_journal VALUES (?, 5, NULL, NULL)", (seq,))
+
+    def history(self):
+        def run(argv, **kw):
+            if "to_regclass" in argv[-1]:
+                return Proc(0, "3\n")
+            return Proc(0, "".join(",".join("" if v is None else str(v) for v in row) + "\n"
+                                   for row in self.db.execute(argv[-1])))
+        return core_expected.funding_from_history("dsn", run=run)
+
+    def conservation(self, *core_assets, head=4):
+        """The sweep against one member per given core_catalog_assets."""
+        counters = {f"m{i}": dict(COUNTERS()["m0"], core_member_id=i, core_journal_seq=head, core_catalog_genesis_id=71,
+                                  core_catalog_assets=n, core_money_journal_enabled=1)
+                    for i, n in enumerate(core_assets)}
+        result, code, _ = sweep(FakeCore([CLEAN]), funding=self.history, counters_source=lambda: counters)
+        return result, code
+
+    def test_the_listing_row_keeps_the_history_contiguous_and_enters_no_sum(self):
+        sums = ({0: 1005 * M, 1: 10 * M}, {0: 5 * M})
+        self.assertEqual(self.history(), (*sums, 3, None, (71, 2)))
+        self.list_market()
+        self.assertEqual(self.history(), (*sums, 4, None, (71, 2)))
+        # between other movements, and above a retention mark
+        self.db.execute(f"INSERT INTO money_journal VALUES (5, 2, 1, {M})")
+        self.assertEqual(self.history(), ({0: 1005 * M, 1: 11 * M}, {0: 5 * M}, 5, None, (71, 2)))
+        self.db.executescript(f"""DELETE FROM money_journal WHERE journal_seq <= 4; UPDATE money_journal_pruned SET through_seq = 4;
+INSERT INTO money_journal_pruned_totals VALUES (2, 0, {1005 * M}, 1), (2, 1, {10 * M}, 1), (3, 0, {5 * M}, 1);""")
+        self.assertEqual(self.history(), ({0: 1005 * M, 1: 11 * M}, {0: 5 * M}, 5,
+                                          {"through_seq": 4, "movements": 3, "totals_unknown_through": 0}, (71, 2)))
+
+    def test_a_missing_listing_row_is_a_hole(self):
+        self.db.execute(f"INSERT INTO money_journal VALUES (5, 2, 1, {M})")
+        with self.assertRaisesRegex(core_expected.OperationalError, "not contiguous"):
+            self.history()
+
+    def test_conservation_is_ok_after_a_listing_with_an_asset_nobody_holds(self):
+        self.list_market()
+        self.db.execute("UPDATE money_catalog SET asset_count = 3")
+        result, code = self.conservation(3, 3, 3)
+        self.assertEqual((code, result["status"]), (0, "OK"), json.dumps(result["checks"]))
+        self.assertEqual(result["per_asset"][2], {"assetId": 2, "total": 0, "deposits": 0, "withdrawals": 0})
+
+    def test_a_listing_seen_on_one_side_only_is_indeterminate(self):
+        def not_judged(*core_assets, head=4):
+            result, code = self.conservation(*core_assets, head=head)
+            self.assertEqual((code, result["status"]), (4, "INDETERMINATE"), json.dumps(result["checks"]))
+        not_judged(3, 3, 3)             # the core listed it, its row is not projected yet
+        self.list_market()
+        self.db.execute("UPDATE money_catalog SET asset_count = 3")
+        not_judged(2, 2, 2, head=3)     # the history has it, no member's metrics show it yet
+        not_judged(3, 2, 3)             # one member's metrics are behind
+
+
 class PrunedMoneyHistory(unittest.TestCase):
     """Conservation over a money history that age retention has cut: the totals of the deleted deposits and
     withdrawals are added, the check says so, and a history cut without totals is not judged."""
@@ -923,15 +1014,16 @@ class PrunedMoneyHistory(unittest.TestCase):
 
 class TradingCore:
     """An exchange that never stands still: before every read it trades, places and cancels orders, and answers the
-    reads from the state it is in. Like the core on the wire today, a dump reads its balances, goes on trading, then
-    reads its holds; with ``one_position`` it answers both at one position and names it. ``deposit_at`` is a set of
-    dump counts at which a deposit lands between the counters read before and the dump."""
+    reads from the state it is in. A dump answers balances and holds as they were at one position, and names it.
+    ``deposit_at`` is a set of dump counts at which a deposit lands between the counters read before and the dump;
+    ``not_settled`` a set of tries of the dump that find no single position."""
 
     USERS, SETTLED = range(1, 41), 4
 
-    def __init__(self, seed=1, one_position=False, deposit_at=(), lag=0, steps=30):
+    def __init__(self, seed=1, deposit_at=(), lag=0, steps=30, not_settled=()):
         import random
-        self.rnd, self.one, self.deposit_at, self.lag, self.steps = random.Random(seed), one_position, set(deposit_at), lag, steps
+        self.rnd, self.deposit_at, self.lag, self.steps = random.Random(seed), set(deposit_at), lag, steps
+        self.tries, self.not_settled = 0, set(not_settled)
         self.bal, self.holds, self.live, self.oid, self.dumps, self.sleeps, self.seen = {}, {}, {}, 100, 0, 0, 0
         self.journal = []                                     # (movement type, asset, amount), its seq is the index + 1
         for u in self.USERS:
@@ -996,15 +1088,14 @@ class TradingCore:
         if argv[-1] == "order-dump":
             orders = list(self.live.values())
             return Proc(0, json.dumps({"pages": 1, "count": len(orders), "asOfLogPosition": 1, "orders": orders}))
+        self.tries += 1
+        if self.tries in self.not_settled:
+            return Proc(core_expected.DUMP_NOT_SETTLED, "", "money moved faster than one position could be read")
         self.dumps += 1
         if self.dumps in self.deposit_at:
             self.move(2, 5, 0, 7 * M)
-        balances, seq = self.rows(), len(self.journal)
-        if not self.one:
-            self.trade()
-        doc = dump_doc(balances, [(o, u, a, r) for o, (u, a, r) in self.holds.items()], self.dumps, self.dumps)
-        if self.one:
-            doc.update(journalSeq=seq, asOfLogPosition=self.dumps, ledgerChangedAt=self.dumps)
+        doc = dump_doc(self.rows(), [(o, u, a, r) for o, (u, a, r) in self.holds.items()], self.dumps, self.dumps)
+        doc.update(journalSeq=len(self.journal), asOfLogPosition=self.dumps, ledgerChangedAt=self.dumps)
         self.trade()
         return Proc(0, json.dumps(doc))
 
@@ -1029,9 +1120,7 @@ class TradingCore:
 
     def sweep(self, **kw):
         kw.setdefault("funding_through", self.history)
-        with mock.patch.object(core_expected, "DUMP_KEYS", core_expected.DUMP_KEYS | (
-                {"journalSeq", "asOfLogPosition", "ledgerChangedAt"} if self.one else set())):
-            return sweep(self, funding=self.history, counters_source=self.counters, sleep=self.sleep, **kw)
+        return sweep(self, funding=self.history, counters_source=self.counters, sleep=self.sleep, **kw)
 
 
 class WhileTrading(unittest.TestCase):
@@ -1053,8 +1142,8 @@ class WhileTrading(unittest.TestCase):
                 self.assertEqual((code, result["status"], result["judged_by"]), (0, "OK", "position"), result["checks"])
                 names = self.names(result)
                 self.assertEqual((names["conservation"], names["non_negativity"]), ("PASS", "PASS"))
-                self.assertEqual((names["holds_live"], names["core_counters"]), ("PARTIAL", "PARTIAL"))
-                self.assertLessEqual({names["locked_vs_holds"], names["order_holds"]}, {"PASS", "PARTIAL"})
+                self.assertEqual((names["locked_vs_holds"], names["core_counters"]), ("PASS", "PARTIAL"))
+                self.assertLessEqual({names["holds_live"], names["order_holds"]}, {"PASS", "PARTIAL"})
                 self.assertIn(len(result["attempts"]), (2, 3))
                 self.assertGreaterEqual(result["judged_at"]["history_head"], result["judged_at"]["core_journal_seq"])
                 for r in result["per_asset"]:
@@ -1100,24 +1189,23 @@ class WhileTrading(unittest.TestCase):
         self.assertEqual(core.sweep()[1], 0)
         for fault, check in (("residual", "holds_live"), ("missing", "order_holds"), ("amount", "order_holds"),
                              ("locked", "locked_vs_holds")):
-            for one in (False, True):
-                with self.subTest(fault=fault, one_position=one):
-                    core = TradingCore(6, one_position=one)
-                    oid = still(core)
-                    if fault == "residual":
-                        del core.live[oid]
-                    elif fault == "missing":
-                        core.close(oid)
-                        core.live[oid] = order(oid, 1, "BUY", 2 * M, 3 * M)
-                        core.bal[(1, 0)][0] += 6 * M
-                    elif fault == "amount":
-                        core.holds[oid][2] += 1
-                        core.bal[(1, 0)] = [core.bal[(1, 0)][0] - 1, core.bal[(1, 0)][1] + 1]
-                    else:
-                        core.bal[(1, 0)] = [core.bal[(1, 0)][0] - 1, core.bal[(1, 0)][1] + 1]
-                    result, code, _ = core.sweep()
-                    self.assertEqual(code, 2, result["checks"])
-                    self.assertEqual({d["check"] for c in result["checks"] for d in c["drifts"]}, {check})
+            with self.subTest(fault=fault):
+                core = TradingCore(6)
+                oid = still(core)
+                if fault == "residual":
+                    del core.live[oid]
+                elif fault == "missing":
+                    core.close(oid)
+                    core.live[oid] = order(oid, 1, "BUY", 2 * M, 3 * M)
+                    core.bal[(1, 0)][0] += 6 * M
+                elif fault == "amount":
+                    core.holds[oid][2] += 1
+                    core.bal[(1, 0)] = [core.bal[(1, 0)][0] - 1, core.bal[(1, 0)][1] + 1]
+                else:
+                    core.bal[(1, 0)] = [core.bal[(1, 0)][0] - 1, core.bal[(1, 0)][1] + 1]
+                result, code, _ = core.sweep()
+                self.assertEqual(code, 2, result["checks"])
+                self.assertEqual({d["check"] for c in result["checks"] for d in c["drifts"]}, {check})
 
     def test_a_negative_balance_needs_no_second_look(self):
         core = TradingCore(7)
@@ -1127,12 +1215,15 @@ class WhileTrading(unittest.TestCase):
         self.assertEqual((code, len(result["attempts"])), (2, 1))
         self.assertEqual({d["check"] for c in result["checks"] for d in c["drifts"]}, {"non_negativity"})
 
-    def test_a_deposit_next_to_the_read_is_read_again(self):
-        # dumps 2 and 4 are the judged ones of the first two attempts
-        result, code, _ = TradingCore(8, deposit_at=(2, 4)).sweep()
-        self.assertEqual((code, len(result["attempts"])), (0, 3))
-        # one in every attempt: nothing is judged, nothing is reported as a difference
-        result, code, _ = TradingCore(8, deposit_at=range(2, 99, 2)).sweep()
+    def test_a_deposit_inside_the_window_is_read_again(self):
+        # the history says that asset 0 moved inside the window in every attempt: nothing is judged, nothing is
+        # reported as a difference
+        real = core_expected.funding_at
+        def moving(*a):
+            funding, moved = real(*a)
+            return funding, {*moved, 0}
+        with mock.patch.object(core_expected, "funding_at", moving):
+            result, code, _ = TradingCore(8).sweep()
         self.assertEqual((code, result["status"]), (4, "INDETERMINATE"))
         c = result["checks"][0]
         self.assertEqual((c["name"], c["drifts"]), ("conservation", []))
@@ -1148,10 +1239,55 @@ class WhileTrading(unittest.TestCase):
 
     def test_a_dump_that_names_its_position_is_judged_there(self):
         for seed in range(10):
-            core = TradingCore(seed, one_position=True, deposit_at=(2, 4))
+            core = TradingCore(seed, deposit_at=(2, 4))
             result, code, _ = core.sweep()
             self.assertEqual((code, len(result["attempts"])), (0, 2), result["checks"])
             self.assertEqual(self.names(result)["locked_vs_holds"], "PASS")
+
+    def test_an_attempt_without_a_dump_counts_and_is_not_judged(self):
+        # tries of the dump: an attempt that settles takes two, one that does not takes one
+        settled = "not_settled"
+        for tries, want in (((1,), [0, 1, 1]), ((1, 4), [0, 1, 0, 1]), ((1, 2, 3, 4), [0, 0, 0, 0, 1])):
+            with self.subTest(tries=tries):
+                result, code, _ = TradingCore(3, not_settled=tries).sweep()
+                self.assertEqual((code, result["status"]), (0, "OK"), result["checks"])
+                self.assertEqual([int(settled not in a) for a in result["attempts"]], want)
+        result, code, _ = TradingCore(3, not_settled=range(1, 99)).sweep()
+        self.assertEqual((code, result["status"], len(result["attempts"]), result["checks"]), (3, "UNSTABLE", 5, []))
+
+    def test_missing_money_is_found_between_attempts_without_a_dump(self):
+        def missing(tries):
+            core = TradingCore(3, not_settled=tries)
+            core.bal[(1, 0)][0] -= 1
+            return core.sweep()
+        # two attempts with a dump are not enough to report it, and it is no clean answer either
+        result, code, _ = missing((1, 2, 5))
+        self.assertEqual((code, result["status"], len(result["attempts"])), (3, "UNSTABLE", 5))
+        result, code, _ = missing((1, 4))
+        self.assertEqual((code, result["status"], len(result["attempts"])), (2, "VIOLATED", 5))
+        self.assertEqual([(d["check"], d["assetId"], d["gap"]) for c in result["checks"] for d in c["drifts"]],
+                         [("conservation", 0, -1)])
+
+    def test_the_last_attempt_is_the_last_with_an_attempt_that_had_no_dump(self):
+        """An order hold that only the last attempt shows is the core moving between two reads. The last attempt is
+        known by its number, not by how many attempts could be judged."""
+        for tries in ((), (1,)):
+            with self.subTest(tries=tries):
+                core, real, judged = TradingCore(5, not_settled=tries), core_expected.judge_moving, []
+                def judge(*a, **kw):
+                    checks, residual, live = real(*a, **kw)
+                    judged.append(1)
+                    by = {c["name"]: c for c in checks}
+                    if len(judged) == 5 - len(tries):
+                        by["holds_live"].update(status="FAIL", drifts=[core_expected._drift(
+                            "holds_live", orderId=1, userId=1, assetId=0, actual=1, expected=0, gap=1, reason="no live order")])
+                    else:
+                        by["conservation"].update(status="INDETERMINATE", reason="a deposit")
+                    return checks, residual, live
+                with mock.patch.object(core_expected, "judge_moving", judge):
+                    result, code, _ = core.sweep()
+                self.assertEqual((code, result["status"], len(result["attempts"])), (0, "OK", 5), result["checks"])
+                self.assertEqual(self.names(result)["holds_live"], "PARTIAL")
 
     def test_a_member_without_a_head_leaves_it_unjudged(self):
         core = TradingCore(10)

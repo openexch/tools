@@ -240,8 +240,8 @@ def total(snapshot, metric):
     return max(values) if values else None
 
 
-# The slow-consumer story's users: a01-mix plans up to about 1.2 x rate x seconds / users requests per user and the core
-# keeps at most 256 per user (RequestTable.DEFAULT_PER_USER_CAP), so the story spreads over 80 users
+# The slow-consumer story's users: a01-mix plans up to about 1.2 x rate x seconds / users requests per user so
+# the story spreads over 80 users
 SLOW_USERS = list(range(75001, 75081))
 GATEWAY_SESSIONS = 'core_sessions{class="GATEWAY"}'
 

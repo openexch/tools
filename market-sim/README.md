@@ -44,7 +44,7 @@ The installed profile supports any subset of these markets (`DefaultMarkets` in 
 | XRP-USD | 0.0001 | 0.1 | 0.01 | 100 | 9000000 |
 | DOGE-USD | 0.00001 | 1 | 0.001 | 10 | 9000000 |
 
-Every asset has scale 8; every market has minimum notional 0 and maximum notional 9000000. Each funding pass compares all of these fields with the market and asset tables returned by `GET /api/v2/markets` before sending a deposit. A mismatch stops that pass. The initial check applies to seed, once and run modes. The gateway does not report the core's price collar, slippage, order rate, open order and position limits, so those are not compared.
+Every asset has scale 8; every market has minimum notional 0 and maximum notional 9000000. Each funding pass compares all of these fields with the market and asset tables returned by `GET /api/v2/markets` before sending a deposit. A mismatch stops that pass. Only the simulator's own markets and their assets are compared: the gateway may list more, for example a market added while the exchange runs, and the simulator does not trade those. The initial check applies to seed, once and run modes. The gateway does not report the core's price collar, slippage, order rate, open order and position limits, so those are not compared.
 
 Use the default bot IDs and API keys. Set the per-deposit caps to the normal bot targets for the selected assets (USD and USDT 1000000, BTC 5, DOGE 1000000, ETH 100, SOL 2000, XRP 100000). Each bot is funded in its own market's base and quote. Each market has eight regular bots and two depth bots. Depth bots receive triple the targets in paced deposits. One shared canary trades the market with the highest ID and receives only that market's quote. In run mode, every three minutes the simulator checks for balances below 90% of target and tops them up.
 
@@ -91,7 +91,7 @@ and speaks (`requires`, here `gateway-api` as an inclusive `[min, max]` range) a
 | `-retry-attempts`, `-retry-backoff`, `-retry-max-backoff`, `-retry-max-elapsed` | | `4`, `200ms`, `2s`, `0` |
 | `-http-timeout` | | `10s` per attempt |
 | `-boot-wait` | | `2m` for `/api/v2/status` to read ready |
-| `-market-ws-url` | `MARKET_WS_URL` | `ws://127.0.0.1:8081/ws` (the market-data service; feeds `market_data_fresh` and `book_depth`) |
+| `-market-ws-url` | `MARKET_WS_URL` | `ws://127.0.0.1:8083/ws` (the market-data service; feeds `market_data_fresh` and `book_depth`) |
 | `-source` | `SIM_SOURCE` | `auto` (`auto`, `binance`, `gbm`) |
 | `-binance-url` | `SIM_BINANCE_URL` | `wss://stream.binance.com:9443/ws` |
 | `-health-addr` | `SIM_HEALTH_ADDR` | `127.0.0.1:8090` (empty disables) |
@@ -118,6 +118,7 @@ Critical checks and the setting each needs on the box:
 | `book_depth` | every market shows at least 18 levels a side from a live feed (2 minutes of warm-up after start); fails with `book below 18 levels a side: <symbol>(<bids>/<asks>)`, or `(feed silent, ...)` or `(book marked stale)` | `-market-ws-url` |
 | `edge_feed_fresh` | the first market delivered a frame on the public viewer path within 60 s (90 s of warm-up); fails with `edge feed silent over 60s: <symbol> last frame <age>` | `-edge-ws-url` at the public market host (Cloudflare, the reverse proxy, the service); in a fixture, the service's public bind |
 | `fills_recent` | a fill within 5 minutes | the takers running: `-api-keys-file` (or `-dev-auth`) and `-stream-url` |
+| `bot_funding` | the last funding pass succeeded and ended within 9 minutes; fails with `re-seed failed <age>: <reason>` until a later pass succeeds | the same settings as seeding: `-faucet-max`, `-api-keys-file` |
 | `canary_order_roundtrip` | create, NEW, cancel, CANCELLED on the canary bot | the canary bot's key in `-api-keys-file`, `-canary-bot` |
 | `cors_local` | a browser-style preflight and GET carry `Access-Control-Allow-Origin` for `-cors-origin` on the local gateway | `-cors-origin` |
 | `cors_public` | the same against the public edge | `-public-url` (without it the check does not exist) and `-cors-origin` |
@@ -138,14 +139,14 @@ The market feed speaks the viewer protocol: one connection per market, one `subs
 - The sim sends no `clientOrderId`. The maker's orphan sweep cancels any order on its market it does not track, which is safe only because each bot user belongs to the sim alone.
 - The user stream delivers only live `order` frames to the agents. The rows of an orders snapshot (sent on subscribe and after a `resync`) move only the resume position; after a resync an agent learns its open orders from its periodic reconcile read (`GET /api/v2/orders`).
 - At start the sim refuses to run if a configured market id, symbol or tick differs from `GET /api/v2/markets`. Band, tick and lot per market live in `DefaultMarkets` in `config.go`.
-- Bot population: user ids from 900001 (10 per market by default, 900001 to 900070 for the seven markets) and the canary bot 900999, disjoint from dev and test user ranges. The stabilizer agent (900900 and up) is disabled by default in `config.go`. Overlapping ids are refused at start.
+- Bot population: user ids from 900001 (10 per market by default, 900001 to 900070 for the seven markets) and the canary bot 900999, disjoint from dev and test user ranges. Overlapping ids are refused at start.
 
 ## Packages
 
 | Package | Purpose |
 |---|---|
 | `oms` | Typed client for the gateway v2 REST API and user stream, API keys, idempotency keys and keyed counters, the fixed-point `Money` type |
-| `agents` | Maker, taker, noise, depth and stabilizer agents, rate limiting, scheduling |
+| `agents` | Maker, taker, noise and depth agents, rate limiting, scheduling |
 | `dist` | Order-flow distributions |
 | `refprice` | Reference-price sources: Binance WebSocket, GBM fallback, failover router |
 | `feed` | Market-data WebSocket reader and local book |

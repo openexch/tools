@@ -114,7 +114,6 @@ class SimTest(unittest.TestCase):
         self.assertIn('ws://10.0.0.2:8090/ws/v2', argv)
         self.assertEqual(argv[argv.index('-faucet-max') + 1], '0:3000000,1:15')
         self.assertEqual(argv[argv.index('-api-keys-file') + 1], '/data/sim-keys')
-        self.assertNotIn('-bridge-health-url', argv)
         self.assertEqual(argv[argv.index('-cors-origin') + 1], 'https://fixture.invalid')
         self.assertFalse(any('X-API-Key' in a or 'Bearer' in a for a in argv))
 

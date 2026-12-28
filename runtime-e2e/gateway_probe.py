@@ -359,10 +359,12 @@ TERMINAL = {'FILLED', 'CANCELLED', 'REJECTED', 'EXPIRED'}
 class OrderView:
     """What a stream client knows of its user's open orders: a ``snapshot`` (orders channel) replaces the set, an
     ``order`` frame updates or removes one order (a terminal status removes it), a ``resync`` waits for the next
-    snapshot. ``fill`` frames are kept with their receive time. Pure: frames in, state out."""
+    snapshot. ``fill`` frames are kept with their receive time, each once: after a resume the stream may send a fill again,
+    and its trade id and order id name it. Pure: frames in, state out."""
 
     def __init__(self):
         self.open, self.fills, self.statuses = {}, {}, {}
+        self.seen_fills = set()
         self.snapshots, self.resyncs, self.frames, self.last_seq = 0, 0, 0, None
         self.awaiting_snapshot = True
 
@@ -388,7 +390,10 @@ class OrderView:
                     self.open[oid] = status
         elif kind == 'fill':
             fill = frame.get('fill') or {}
-            self.fills.setdefault(str(fill.get('orderId')), []).append(recv_ns)
+            oid, key = str(fill.get('orderId')), (str(fill.get('tradeId')), str(fill.get('orderId')))
+            if key not in self.seen_fills:
+                self.seen_fills.add(key)
+                self.fills.setdefault(oid, []).append(recv_ns)
         elif kind == 'resync':
             self.resyncs += 1
             self.awaiting_snapshot = True

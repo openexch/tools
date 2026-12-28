@@ -112,6 +112,47 @@ func TestInstalledCatalogRejectsBeforeFundingOrOrders(t *testing.T) {
 	}
 }
 
+// A market added while the exchange runs, with its own new asset. Its rules
+// and scale are not the simulator's business.
+const (
+	addedMarket = `{"marketId":"8","symbol":"NEW-USD","baseAsset":"NEW","quoteAsset":"USD","baseAssetId":"9","quoteAssetId":"4",
+"tickSize":"5","lotSize":"3","minPrice":"5","maxPrice":"50","minQuantity":"3","maxQuantity":"9","minNotional":"1","maxNotional":"7"}`
+	addedAsset = `{"assetId":"9","code":"NEW","scale":2}`
+)
+
+func withAdded(market, asset string) string {
+	s := strings.Replace(btcCatalog, `"markets":[`, `"markets":[`+market+`,`, 1)
+	return strings.Replace(s, `"assets":[`, `"assets":[`+asset+`,`, 1)
+}
+
+func TestInstalledCatalogAcceptsMoreGatewayMarkets(t *testing.T) {
+	cfg := installedBTC(t)
+	verify := func(body string) error {
+		var got oms.MarketCatalog
+		if err := json.Unmarshal([]byte(body), &got); err != nil {
+			t.Fatal(err)
+		}
+		return cfg.verifyCatalog(got)
+	}
+	grown := withAdded(addedMarket, addedAsset)
+	if err := verify(grown); err != nil {
+		t.Fatalf("an added market was refused: %v", err)
+	}
+	for name, body := range map[string]string{
+		"own tick changed":        strings.Replace(grown, `"tickSize":"0.01"`, `"tickSize":"1"`, 1),
+		"own scale changed":       strings.Replace(grown, `"code":"BTC","scale":8`, `"code":"BTC","scale":7`, 1),
+		"own market replaced":     strings.Replace(btcCatalog, `"marketId":"7"`, `"marketId":"8"`, 1),
+		"own symbol listed twice": withAdded(strings.Replace(addedMarket, "NEW-USD", "BTC-USD", 1), addedAsset),
+		"own market ID twice":     withAdded(strings.Replace(addedMarket, `"marketId":"8"`, `"marketId":"7"`, 1), addedAsset),
+		"own asset code twice":    withAdded(addedMarket, strings.Replace(addedAsset, `"NEW"`, `"BTC"`, 1)),
+		"own asset ID twice":      withAdded(addedMarket, strings.Replace(addedAsset, `"9"`, `"0"`, 1)),
+	} {
+		if verify(body) == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
 func TestInstalledCatalogFundingAndCanary(t *testing.T) {
 	cfg := installedBTC(t)
 	var keyFile strings.Builder
@@ -125,11 +166,12 @@ func TestInstalledCatalogFundingAndCanary(t *testing.T) {
 	var mu sync.Mutex
 	paid := map[[2]int]oms.Money{}
 	status := ""
+	catalog := btcCatalog
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
 		if r.Method == "GET" && r.URL.Path == "/api/v2/markets" {
-			io.WriteString(w, btcCatalog)
+			io.WriteString(w, catalog)
 			return
 		}
 		user, err := strconv.Atoi(strings.TrimPrefix(r.Header.Get("X-API-Key"), "test-api-key-user-"))
@@ -176,6 +218,18 @@ func TestInstalledCatalogFundingAndCanary(t *testing.T) {
 	}
 	if err := seed(ctx, &cfg, client); err != nil {
 		t.Fatal(err)
+	}
+	// The gateway lists one more market: the drained bot is topped up by the
+	// next pass, and a fresh start works the same way.
+	mu.Lock()
+	catalog = withAdded(addedMarket, addedAsset)
+	paid[[2]int{900001, 0}] = 0
+	mu.Unlock()
+	if err := seed(ctx, &cfg, client); err != nil {
+		t.Fatalf("re-seed with an added market: %v", err)
+	}
+	if err := onceCheck(ctx, &cfg, client); err != nil {
+		t.Fatalf("start with an added market: %v", err)
 	}
 	mu.Lock()
 	defer mu.Unlock()

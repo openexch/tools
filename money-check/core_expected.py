@@ -4,7 +4,8 @@ with no OMS.
 
 Two read-only reads, each its own process, both from core-bridge.jar (its sha256 checked against the one named):
 
-  ledger   ``java -jar core-bridge.jar dump`` (a TOOL key): balances, per-order holds, the feed markers.
+  ledger   ``java -jar core-bridge.jar dump`` (a TOOL key): balances, per-order holds, as they were at one
+           log position, and the markers of that position.
   orders   ``java -jar core-bridge.jar order-dump`` (an ADMIN key): the core's own order snapshot for every user
            (RequestOrderSnapshot, userId 0), every page.
 
@@ -13,16 +14,15 @@ where one is due is an operational error, never a judged state.
 
 Stability is defined by content, not by a marker: the tool reads dump, orders, funding, dump, orders, funding and judges
 only when both dumps are equal, both order snapshots are equal and both funding reads are equal (the markers
-consumePosition and lastAppliedTradeId move with the ME feed and not with a create, a cancel, an amend or a deposit, so
-they cannot stand for the content). The funding source is read inside that window, so a deposit that lands next to the
+consumePosition and lastAppliedTradeId move with the ME feed and not with a create, a cancel, an amend or a deposit, and
+the log position moves without any of them, so they cannot stand for the content). The funding source is read inside that window, so a deposit that lands next to the
 reads moves one of the three and is never judged against a dump of another instant. Otherwise the attempt is UNSTABLE
 and the tool waits and reads again, up to its retries; it never reports a mismatch from two different instants.
 
 An exchange that trades all the time never gives two equal reads, so from the second attempt on the sweep is also judged
 by position (sweep_moving, ``judged_by`` "position"): the balances of one dump are the core's at one log position, and
-the money journal's position then lies between the heads read just before and just after it (or is the dump's own
-journalSeq, where the dump names it). The deposits and withdrawals are summed up to that position, and no deposit or
-withdrawal may lie between the two heads. Settlements move money between accounts and never change an asset's total, so
+its journalSeq is the money journal's position there. The deposits and withdrawals are summed up to that position. An
+attempt whose dump found no single position counts and is not judged. Settlements move money between accounts and never change an asset's total, so
 conservation and non_negativity are exact while trading runs. The hold checks judge the orders and balances that stood
 still around the read and count the others (PARTIAL). A difference is reported only when three attempts in a row show it.
 
@@ -81,7 +81,8 @@ ORDER_TIFS = {"GTC", "IOC", "FOK", "GTD"}
 TERMINAL = {"FILLED", "CANCELLED", "REJECTED", "EXPIRED"}
 PRICED = {"LIMIT", "LIMIT_MAKER", "ICEBERG", "STOP_LIMIT"}
 # The keys of the two programs' answers: exactly these, no more and no fewer
-DUMP_KEYS = {"balances", "holds", "consumePosition", "lastAppliedTradeId"}
+DUMP_POSITIONS = ("consumePosition", "lastAppliedTradeId", "journalSeq", "asOfLogPosition", "ledgerChangedAt")
+DUMP_KEYS = {"balances", "holds", *DUMP_POSITIONS}
 BALANCE_KEYS = {"userId", "assetId", "available", "locked"}
 HOLD_KEYS = {"orderId", "userId", "assetId", "remaining"}
 ORDER_DUMP_KEYS = {"pages", "count", "asOfLogPosition", "orders"}
@@ -90,6 +91,7 @@ ORDER_KEYS = {"order", "user", "market", "status", "side", "type", "tif", "price
               "slice_seq", "budget"}
 ORDER_NAMES = {"status": ORDER_STATUSES, "side": ORDER_SIDES, "type": ORDER_TYPES, "tif": ORDER_TIFS}
 TIMEOUT_TEXT = "CoreDump timeout"
+DUMP_NOT_SETTLED = 5     # CoreDump: pages came, but money moved faster than one position could be read
 # The exit codes of a core sweep (1 is the operational error, 64 the usage error, both raised by money_check.py)
 EXIT_OK, EXIT_VIOLATED, EXIT_UNSTABLE, EXIT_INDETERMINATE = 0, 2, 3, 4
 UNSTABLE_TEXT = "the dump, the order snapshot or the funding source changed between two reads"
@@ -102,14 +104,14 @@ SETTINGS = {"MONEY_CHECK_STABLE_RETRIES": 5, "MONEY_CHECK_STABLE_WAIT_MS": 1000}
 # money-schema.xml of openexch/core at this git blob. The tests read that file and compare its sha256, its version and
 # its enum names with these.
 MONEY_SCHEMA = {"repo": "openexch/core", "path": "core-common/src/main/resources/sbe/money-schema.xml",
-                "blob": "bb15912cc9578a740bc5cef56a4bd2459c21ad22",
-                "sha256": "0bf7ad749783c9b16fffc31ee1d68f33659046a1755bcc497149116558c4faf9", "version": 12}
+                "blob": "ca056c1dd0238a95ce903dc07762cea9f07447da",
+                "sha256": "36bc1b0de6f4f8866076c859d72e194775d79ebccb672b2047f5df92e1382ccf", "version": 15}
 # What this checker serves and reads, as the package manifest states it (money_check.py --describe). A requires entry is
 # the inclusive range of versions of an interface the readers in this file accept.
 PROVIDES = {"market-catalog": 1}            # judges an installed catalog (money_catalog, CATALOG_COUNTERS)
 REQUIRES = {
     "money-wire": (MONEY_SCHEMA["version"], MONEY_SCHEMA["version"]),   # the order names order-dump prints
-    "bridge-cli": (1, 1),                   # core-bridge.jar dump and order-dump: DUMP_KEYS, ORDER_DUMP_KEYS, ORDER_KEYS
+    "bridge-cli": (2, 2),                   # core-bridge.jar dump and order-dump: DUMP_KEYS, ORDER_DUMP_KEYS, ORDER_KEYS
     "engine-http": (1, 1),                  # the core members' /metrics series: COUNTER_SERIES
     "money-read-db": (2, 2),                # the money projector's money_journal, money_journal_pruned(_totals), money_catalog
 }
@@ -120,6 +122,10 @@ JVM_FLAGS = ["--add-opens", "java.base/jdk.internal.misc=ALL-UNNAMED", "--add-op
 
 class OperationalError(RuntimeError):
     """Exit 1: the core could not be read (never clean, never broken)."""
+
+
+class NotSettled(RuntimeError):
+    """A dump that found no single position: the attempt is UNSTABLE, and the read is repeated."""
 
 
 # --------------------------------------------------------------------------- the programs
@@ -279,6 +285,8 @@ class CoreReader:
             # CoreDump's own exit 3 is its 30 s snapshot deadline: an operational error here, never UNSTABLE
             raise OperationalError(f"{TIMEOUT_TEXT}: CoreDump exit 3 (no complete snapshot before its deadline: is there "
                                    f"a core leader?) {p.stderr.strip()[-300:]}")
+        if p.returncode == DUMP_NOT_SETTLED:
+            raise NotSettled(p.stderr.strip()[-300:])
         if p.returncode != 0:
             raise OperationalError(f"CoreDump exited {p.returncode}: {p.stderr.strip()[:400]}")
         doc = _keys(_one_document(p.stdout, "CoreDump"), DUMP_KEYS, "CoreDump's answer")
@@ -291,7 +299,7 @@ class CoreReader:
         _no_repeats(balances, lambda b: (b[0], b[1]), "CoreDump balance (user, asset)")
         _no_repeats(holds, lambda h: (h[0], h[1], h[2]), "CoreDump hold (order, user, asset)")
         return {"balances": sorted(balances), "holds": sorted(holds),
-                "markers": {k: _int(doc[k], k) for k in sorted(DUMP_KEYS - {"balances", "holds"})}}
+                "markers": {k: _int(doc[k], k) for k in DUMP_POSITIONS}}
 
     def orders(self):
         p = self._proc(self.probe_argv, self.env["probe"])
@@ -341,18 +349,23 @@ def stable_read(reader, retries, wait_ms, sleep=time.sleep, stable=content_stabl
     attempts = []
     read_funding = funding_source or (lambda: None)
     for n in range(1, retries + 1):
-        d1, o1, f1 = reader.dump(), reader.orders(), read_funding()
-        before = counters_source() if moving else None
-        d2 = reader.dump()
-        after = counters_source() if moving else None
-        o2, f2 = reader.orders(), read_funding()
-        ok = stable(d1, o1, d2, o2) and f1 == f2
-        attempts.append({"attempt": n, "stable": ok, "markers": [d1["markers"], d2["markers"]]})
+        try:
+            d1, o1, f1 = reader.dump(), reader.orders(), read_funding()
+            before = counters_source() if moving else None
+            d2 = reader.dump()
+            after = counters_source() if moving else None
+            o2, f2 = reader.orders(), read_funding()
+            settled = True
+            ok = stable(d1, o1, d2, o2) and f1 == f2
+            attempts.append({"attempt": n, "stable": ok, "markers": [d1["markers"], d2["markers"]]})
+        except NotSettled as e:
+            ok = settled = False
+            attempts.append({"attempt": n, "stable": False, "markers": [], "not_settled": str(e)})
         if ok:
             return d2, o2, f2, attempts
         if log:
             log(f"UNSTABLE: {UNSTABLE_TEXT} (attempt {n} of {retries})")
-        if moving and moving(d1, o1, before, d2, after, o2):
+        if moving and settled and moving(n, d1, o1, before, d2, after, o2):
             return None, None, None, attempts
         if n < retries:
             sleep(wait_ms / 1000)
@@ -862,8 +875,9 @@ class MovingSweep:
         whole = d["check"] == "conservation"
         return (d["check"], d.get("orderId"), d.get("userId"), d.get("assetId"), None if whole else d["gap"])
 
-    def attempt(self, d1, o1, before, d2, after, o2):
+    def attempt(self, n, d1, o1, before, d2, after, o2):
         self.n += 1
+        final = n >= self.retries
         low, high = core_journal_head(before)[0], core_journal_head(after)[0]
         head = high
         if type(d2["markers"].get("journalSeq")) is int:
@@ -879,7 +893,7 @@ class MovingSweep:
         self.streak = {k: self.streak.get(k, 0) + 1 for k in {self._key(d) for d in drifts}}
         confirmed = any(d["check"] == "non_negativity" for d in drifts) or CONFIRM_ATTEMPTS <= max(
             self.streak.values(), default=0)
-        if self.n >= self.retries and not confirmed:
+        if final and not confirmed:
             # A real hold difference stands still and is confirmed by now: one only the last attempt shows is the core
             # moving between two of its reads
             passing = {self._key(d) for d in drifts if d["check"] != "conservation" and self.streak[self._key(d)] == 1}

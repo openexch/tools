@@ -37,6 +37,15 @@ class OrderViewTest(unittest.TestCase):
         self.assertEqual(v.final()['open'], ['7'])
         self.assertTrue(v.final()['awaiting_snapshot'])
 
+    def test_a_repeated_fill_counts_once(self):
+        v = gateway_probe.OrderView()
+        fill = {'type': 'fill', 'eventSeq': 5, 'fill': {'tradeId': '3', 'orderId': '5'}}
+        v.apply(fill, 1)
+        v.apply(fill, 2)                                       # a resume from event 5 sends it again
+        v.apply({'type': 'fill', 'eventSeq': 6, 'fill': {'tradeId': '3', 'orderId': '6'}}, 3)  # the trade's other side
+        v.apply({'type': 'fill', 'eventSeq': 7, 'fill': {'tradeId': '4', 'orderId': '5'}}, 4)
+        self.assertEqual(v.fills, {'5': [1, 4], '6': [3]})
+
     def test_stream_diffs(self):
         views = [{'user': 1, 'target': 's', 'open': ['1', '2'], 'awaiting_snapshot': False},
                  {'user': 2, 'target': 's', 'open': ['3'], 'awaiting_snapshot': False}]
