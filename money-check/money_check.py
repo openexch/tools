@@ -13,7 +13,8 @@ command line without one is refused.
 Exit codes:  0 = every check judged and passed   2 = an invariant was violated
              1 = operational error (core unreachable, a missing setting, CoreDump timeout: CoreDump's own exit 3 is
                  mapped here, never to 3)
-             3 = UNSTABLE: the core's content kept moving through every stable-read attempt
+             3 = UNSTABLE: the core's content kept moving through every stable-read attempt and could not be judged by
+                 position either (a funding file, or a difference no three attempts in a row showed)
              4 = INDETERMINATE: nothing violated, and at least one check could not be judged, so the sweep is not green
              64 = a usage error (a missing or unknown flag or value): the line names it.
 """
@@ -111,7 +112,7 @@ def print_core(result):
     print(f"[{result['ts']}] core sweep: {result['status']}")
     print(f"   {result['statement']}")
     for a in result.get("attempts", []):
-        if not a["stable"]:
+        if not a["stable"] and result.get("judged_by") != "position":
             print(f"   UNSTABLE attempt {a['attempt']}: {core_expected.UNSTABLE_TEXT}")
     if result.get("position"):
         print(f"   core position: consume={result['position']['consumePosition']} "
@@ -156,13 +157,16 @@ def _core_main(args, private):
                                                  "--funding-file")
         if args.money_history_dsn:
             funding = lambda: core_expected.funding_from_history(args.money_history_dsn, args.psql)
+            through = lambda window, moved: core_expected.funding_from_history(args.money_history_dsn, args.psql,
+                                                                               window=window, moved=moved)
         else:
+            through = None      # a file is the history of one instant: it cannot be read up to another position
             funding = lambda: core_expected.funding_from_file(args.funding_file)
         counters = lambda: core_expected.core_counters(urls)
         zero = [tuple(r) for r in ranges_of(args.zero_hold_users)] if args.zero_hold_users else ()
         reader = core_expected.CoreReader(dump_argv, probe_argv, env, args.core_timeout)
         result, code = core_expected.sweep(reader, funding, zero, counters, args.stable_retries, args.stable_wait_ms,
-                                           log=lambda m: print(m, file=sys.stderr))
+                                           log=lambda m: print(m, file=sys.stderr), funding_through=through)
     except core_expected.OperationalError as e:
         print(f"money_check: operational error: {e}", file=sys.stderr)
         if args.json:

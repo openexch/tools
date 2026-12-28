@@ -27,6 +27,17 @@ next to the reads is never judged against a dump of another instant). Otherwise 
 again after `--stable-wait-ms` (default 1000, `MONEY_CHECK_STABLE_WAIT_MS`), up to `--stable-retries` attempts (default
 5, `MONEY_CHECK_STABLE_RETRIES`). It never reports a mismatch from two instants.
 
+While trading runs no two reads are equal, so from the second attempt on the sweep is also judged by position
+(`"judged_by": "position"`, only with `--money-history-dsn`). The balances of one dump are the core's at one log
+position. The money journal's position there lies between the heads (`core_journal_seq`) read just before and just after
+the dump. The deposits and withdrawals are summed up to that position, after waiting up to 30 s for the history to reach
+it; an attempt with a deposit or withdrawal between the two heads is read again. A settlement moves money between
+accounts and never changes an asset's total, so conservation is exact at that position, and so is non-negativity. The hold checks
+compare reads of different positions: they judge the orders and balances that are the same on both sides of the read they
+are compared with, name how many (`judged`) and how many moved (`moving`), and are `PARTIAL` when any moved.
+`core_counters` is `PARTIAL` while commands are in flight. A difference is `VIOLATED` when three attempts in a row show
+it, a negative balance at once. The status is `OK` when conservation and non-negativity passed and nothing differs.
+
 The invariants, exact for every user: conservation per asset against the core's own deposits and withdrawals (the money
 history, `--money-history-dsn`, or `--funding-file` written from it; the money history is judged only when it is at the
 core's money journal head, `core_journal_seq` of `--core-metrics`, an integer on every member: behind the head, or
@@ -38,8 +49,8 @@ remaining; an unfilled priced BUY price x remaining; a partly filled BUY at leas
 amount, since a fill below the limit keeps the price improvement held until the order ends); `--zero-hold-users` hold
 nothing; non-negativity; `core_pending_commands` and `core_release_backlog` are 0 on every member (`--core-metrics`).
 
-This compares the core with itself and with the tool's own recomputation; it is not the fixture oracle, and it is exact only
-at a quiesce point. The output says so.
+This compares the core with itself and with the tool's own recomputation; it is not the fixture oracle. Every check is
+exact at a quiesce point; judged by position, conservation and non-negativity are. The output says which it was.
 
 ```bash
 python3 -I money-check.pyz --core-bridge-jar /opt/oe/core/core-bridge.jar --core-bridge-sha256 <64 hex> \
@@ -86,7 +97,8 @@ available + locked over every user), also when conservation could not be judged 
 `OK` always has it, non-empty: a core and a history with no asset at all is INDETERMINATE ("nothing to judge"). `OK`
 requires both heads to be integers and `history_head >= core_journal_seq`.
 
-Exit codes in this mode: `0` green (status `OK`: every check was judged and passed), `2` an invariant was violated
+Exit codes in this mode: `0` green (status `OK`: every check was judged and passed; with `judged_by` `position` the hold
+checks may be `PARTIAL`), `2` an invariant was violated
 (`VIOLATED`), `3` UNSTABLE through every attempt, `4` INDETERMINATE (nothing violated, and at least one check could not
 be judged: the money history behind the core's journal head, a counter missing on a member; the check's reason says
 which), `1` operational error (a missing setting, the core unreachable, `CoreDump timeout`: CoreDump's own exit 3 is

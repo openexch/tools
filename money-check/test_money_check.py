@@ -921,6 +921,257 @@ class PrunedMoneyHistory(unittest.TestCase):
             shutil.rmtree(d)
 
 
+class TradingCore:
+    """An exchange that never stands still: before every read it trades, places and cancels orders, and answers the
+    reads from the state it is in. Like the core on the wire today, a dump reads its balances, goes on trading, then
+    reads its holds; with ``one_position`` it answers both at one position and names it. ``deposit_at`` is a set of
+    dump counts at which a deposit lands between the counters read before and the dump."""
+
+    USERS, SETTLED = range(1, 41), 4
+
+    def __init__(self, seed=1, one_position=False, deposit_at=(), lag=0, steps=30):
+        import random
+        self.rnd, self.one, self.deposit_at, self.lag, self.steps = random.Random(seed), one_position, set(deposit_at), lag, steps
+        self.bal, self.holds, self.live, self.oid, self.dumps, self.sleeps, self.seen = {}, {}, {}, 100, 0, 0, 0
+        self.journal = []                                     # (movement type, asset, amount), its seq is the index + 1
+        for u in self.USERS:
+            self.move(2, u, 0, 10000 * M)
+            self.move(2, u, 1, 10000 * M)
+        for _ in range(200):
+            self.step()
+
+    def move(self, kind, user, asset, amount):
+        self.journal.append((kind, asset, amount))
+        b = self.bal.setdefault((user, asset), [0, 0])
+        b[0] += amount if kind == 2 else -amount
+
+    def place(self, user, side, price, qty):
+        o = order(self.oid, user, side, price, qty)
+        self.oid += 1
+        asset, amount = o["hold_asset"], o["hold_amount"]
+        if self.bal[(user, asset)][0] < amount:
+            return
+        self.bal[(user, asset)][0] -= amount
+        self.bal[(user, asset)][1] += amount
+        self.holds[o["order"]], self.live[o["order"]] = [user, asset, amount], o
+
+    def close(self, oid):
+        user, asset, amount = self.holds.pop(oid)
+        self.live.pop(oid)
+        self.bal[(user, asset)][1] -= amount
+        return user, asset, amount
+
+    def step(self):
+        kind = self.rnd.random()
+        # users 1 and 2 are left alone: what stands still is there to be judged
+        user = self.rnd.randrange(3, 41)
+        mine = [o for o in self.live if self.live[o]["user"] > 2]
+        if kind < 0.5 or not mine:
+            self.place(user, self.rnd.choice(("BUY", "SELL")), self.rnd.randrange(1, 9) * M, self.rnd.randrange(1, 20) * M)
+        elif kind < 0.7:
+            u, a, amount = self.close(self.rnd.choice(mine))
+            self.bal[(u, a)][0] += amount
+        else:                                                 # a trade: the order fills against another user's balance
+            oid = self.rnd.choice(mine)
+            o = self.live[oid]
+            quote = o["price"] * o["quantity"] // M
+            pays, amount = (1, o["quantity"]) if o["side"] == "BUY" else (0, quote)
+            if user == o["user"] or self.bal[(user, pays)][0] < amount:
+                return
+            u, a, held = self.close(oid)
+            self.bal[(user, a)][0] += held
+            self.bal[(user, pays)][0] -= amount
+            self.bal[(u, pays)][0] += amount
+            self.journal.append((self.SETTLED, 0, 0))
+
+    def trade(self):
+        for _ in range(self.steps):
+            self.step()
+
+    def rows(self):
+        return [(u, a, av, lk) for (u, a), (av, lk) in self.bal.items() if av or lk]
+
+    def run(self, argv, **kw):
+        self.trade()
+        if argv[-1] == "order-dump":
+            orders = list(self.live.values())
+            return Proc(0, json.dumps({"pages": 1, "count": len(orders), "asOfLogPosition": 1, "orders": orders}))
+        self.dumps += 1
+        if self.dumps in self.deposit_at:
+            self.move(2, 5, 0, 7 * M)
+        balances, seq = self.rows(), len(self.journal)
+        if not self.one:
+            self.trade()
+        doc = dump_doc(balances, [(o, u, a, r) for o, (u, a, r) in self.holds.items()], self.dumps, self.dumps)
+        if self.one:
+            doc.update(journalSeq=seq, asOfLogPosition=self.dumps, ledgerChangedAt=self.dumps)
+        self.trade()
+        return Proc(0, json.dumps(doc))
+
+    def counters(self):
+        return {"m0": {"core_pending_commands": 3, "core_release_backlog": 0, "core_journal_seq": len(self.journal)},
+                "m1": {"core_pending_commands": 1, "core_release_backlog": 0, "core_journal_seq": len(self.journal) - 1}}
+
+    def history(self, window=None, moved=None):
+        """The money history, ``lag`` movements behind the core until it has been waited for."""
+        head = len(self.journal) - max(0, self.lag - self.sleeps * 10)
+        low, high = window or (0, head)
+        sums = {2: {}, 3: {}}
+        for seq, (kind, asset, amount) in enumerate(self.journal[:head], 1):
+            if kind in sums and seq <= high:
+                sums[kind][asset] = sums[kind].get(asset, 0) + amount
+            if kind in sums and low < seq <= high and moved is not None:
+                moved.add(asset)
+        return sums[2], sums[3], head, None
+
+    def sleep(self, _):
+        self.sleeps += 1
+
+    def sweep(self, **kw):
+        kw.setdefault("funding_through", self.history)
+        with mock.patch.object(core_expected, "DUMP_KEYS", core_expected.DUMP_KEYS | (
+                {"journalSeq", "asOfLogPosition", "ledgerChangedAt"} if self.one else set())):
+            return sweep(self, funding=self.history, counters_source=self.counters, sleep=self.sleep, **kw)
+
+
+class WhileTrading(unittest.TestCase):
+    """The sweep of an exchange that never stands still."""
+
+    def names(self, result):
+        return {c["name"]: c["status"] for c in result["checks"]}
+
+    def test_the_check_that_needs_a_still_exchange_never_answers(self):
+        """The control: the check as it was."""
+        result, code, _ = TradingCore().sweep(funding_through=None)
+        self.assertEqual((code, result["status"], result["checks"]), (3, "UNSTABLE", []))
+
+    def test_a_trading_exchange_is_judged(self):
+        for seed in range(40):
+            with self.subTest(seed=seed):
+                core = TradingCore(seed)
+                result, code, _ = core.sweep()
+                self.assertEqual((code, result["status"], result["judged_by"]), (0, "OK", "position"), result["checks"])
+                names = self.names(result)
+                self.assertEqual((names["conservation"], names["non_negativity"]), ("PASS", "PASS"))
+                self.assertEqual((names["holds_live"], names["core_counters"]), ("PARTIAL", "PARTIAL"))
+                self.assertLessEqual({names["locked_vs_holds"], names["order_holds"]}, {"PASS", "PARTIAL"})
+                self.assertIn(len(result["attempts"]), (2, 3))
+                self.assertGreaterEqual(result["judged_at"]["history_head"], result["judged_at"]["core_journal_seq"])
+                for r in result["per_asset"]:
+                    self.assertEqual(r["total"], r["deposits"] - r["withdrawals"])
+                    self.assertGreater(r["total"], 0)
+
+    def test_missing_and_extra_money_is_found_while_trading(self):
+        for asset, gap in ((0, -1), (1, 5 * M)):
+            with self.subTest(asset=asset, gap=gap):
+                core = TradingCore(3)
+                core.bal[(1, asset)][0] += gap                # one smallest unit is enough
+                result, code, _ = core.sweep()
+                self.assertEqual((code, result["status"], len(result["attempts"])), (2, "VIOLATED", 3))
+                self.assertEqual([(d["check"], d["assetId"], d["gap"]) for c in result["checks"] for d in c["drifts"]],
+                                 [("conservation", asset, gap)])
+
+    def test_a_leak_that_grows_is_found(self):
+        core = TradingCore(4)
+        real = core.trade
+        def leaking():
+            real()
+            core.bal[(1, 0)][0] -= 1
+        core.trade = leaking
+        self.assertEqual(core.sweep()[1], 2)
+
+    def test_a_difference_one_attempt_shows_is_not_reported(self):
+        core, real = TradingCore(5), core_expected.CoreReader.dump
+        def once(reader):
+            doc = real(reader)
+            if core.dumps == 2:
+                doc["balances"][0] = (*doc["balances"][0][:2], doc["balances"][0][2] + 1, doc["balances"][0][3])
+            return doc
+        with mock.patch.object(core_expected.CoreReader, "dump", once):
+            result, code, _ = core.sweep()
+        self.assertEqual((code, result["status"]), (0, "OK"))
+
+    def test_holds_that_stand_still_are_judged(self):
+        def still(core):
+            core.place(1, "BUY", 2 * M, 3 * M)
+            return core.oid - 1
+        core = TradingCore(6)
+        still(core)
+        self.assertEqual(core.sweep()[1], 0)
+        for fault, check in (("residual", "holds_live"), ("missing", "order_holds"), ("amount", "order_holds"),
+                             ("locked", "locked_vs_holds")):
+            for one in (False, True):
+                with self.subTest(fault=fault, one_position=one):
+                    core = TradingCore(6, one_position=one)
+                    oid = still(core)
+                    if fault == "residual":
+                        del core.live[oid]
+                    elif fault == "missing":
+                        core.close(oid)
+                        core.live[oid] = order(oid, 1, "BUY", 2 * M, 3 * M)
+                        core.bal[(1, 0)][0] += 6 * M
+                    elif fault == "amount":
+                        core.holds[oid][2] += 1
+                        core.bal[(1, 0)] = [core.bal[(1, 0)][0] - 1, core.bal[(1, 0)][1] + 1]
+                    else:
+                        core.bal[(1, 0)] = [core.bal[(1, 0)][0] - 1, core.bal[(1, 0)][1] + 1]
+                    result, code, _ = core.sweep()
+                    self.assertEqual(code, 2, result["checks"])
+                    self.assertEqual({d["check"] for c in result["checks"] for d in c["drifts"]}, {check})
+
+    def test_a_negative_balance_needs_no_second_look(self):
+        core = TradingCore(7)
+        core.bal[(1, 0)][0] -= 20000 * M
+        core.bal[(2, 0)][0] += 20000 * M
+        result, code, _ = core.sweep()
+        self.assertEqual((code, len(result["attempts"])), (2, 1))
+        self.assertEqual({d["check"] for c in result["checks"] for d in c["drifts"]}, {"non_negativity"})
+
+    def test_a_deposit_next_to_the_read_is_read_again(self):
+        # dumps 2 and 4 are the judged ones of the first two attempts
+        result, code, _ = TradingCore(8, deposit_at=(2, 4)).sweep()
+        self.assertEqual((code, len(result["attempts"])), (0, 3))
+        # one in every attempt: nothing is judged, nothing is reported as a difference
+        result, code, _ = TradingCore(8, deposit_at=range(2, 99, 2)).sweep()
+        self.assertEqual((code, result["status"]), (4, "INDETERMINATE"))
+        c = result["checks"][0]
+        self.assertEqual((c["name"], c["drifts"]), ("conservation", []))
+        self.assertIn("a deposit or withdrawal was booked while the balances were read: asset 0", c["reason"])
+
+    def test_a_history_behind_the_core_is_waited_for(self):
+        core = TradingCore(9, lag=200)
+        self.assertEqual(core.sweep()[1], 0)
+        self.assertGreaterEqual(core.sleeps, 20)
+        result, code, _ = TradingCore(9, lag=10 ** 6).sweep()
+        self.assertEqual((code, result["status"]), (4, "INDETERMINATE"))
+        self.assertIn("the money history is behind the core", result["checks"][0]["reason"])
+
+    def test_a_dump_that_names_its_position_is_judged_there(self):
+        for seed in range(10):
+            core = TradingCore(seed, one_position=True, deposit_at=(2, 4))
+            result, code, _ = core.sweep()
+            self.assertEqual((code, len(result["attempts"])), (0, 2), result["checks"])
+            self.assertEqual(self.names(result)["locked_vs_holds"], "PASS")
+
+    def test_a_member_without_a_head_leaves_it_unjudged(self):
+        core = TradingCore(10)
+        full = core.counters
+        core.counters = lambda: {k: {n: v for n, v in m.items() if k == "m0" or n != "core_journal_seq"}
+                                 for k, m in full().items()}
+        self.assertEqual(core.sweep()[1], 3)
+
+    def test_the_window_is_part_of_the_one_history_statement(self):
+        psql, moved = FakePsql(True, ["J,0,2,500,1", "W,0,0,0,1", "H,9,0,0,0", "N,1,0,0,0", "M,0,0,0,0"]), set()
+        self.assertEqual(core_expected.funding_from_history("dsn", run=psql.run, window=(4, 7), moved=moved),
+                         ({0: 500}, {}, 9, None))
+        self.assertEqual((moved, len(psql.sql)), ({0}, 2))
+        self.assertIn("journal_seq <= 7 GROUP BY 2, 3", psql.sql[1])
+        self.assertIn("journal_seq > 4 AND journal_seq <= 7", psql.sql[1])
+        psql = FakePsql(True, ["H,9,0,0,0", "N,9,0,0,0", "M,8,0,0,0"])
+        pruned = core_expected.funding_from_history("dsn", run=psql.run, window=(4, 7), moved=moved)[3]
+        self.assertIn("above the position 7", pruned["inconsistent"])
+
+
 def pg_bin():
     """The newest PostgreSQL server binaries (MONEY_CHECK_PG_BIN, or /usr/lib/postgresql/<n>/bin), or None."""
     env = os.environ.get("MONEY_CHECK_PG_BIN")
@@ -1024,6 +1275,17 @@ INSERT INTO money_journal_leg (journal_seq, leg_no, user_id, asset_id, asset_rol
         self.assertEqual(sorted((d["assetId"], d["gap"]) for d in check["drifts"]), [(0, 1000 * M), (1, 10 * M)])
         print("\nmoney history cut by retention: conservation PASS before and after, the same funding;",
               "control without the totals: FAIL, gaps", sorted((d["assetId"], d["gap"]) for d in check["drifts"]))
+
+    def test_the_history_up_to_a_position(self):
+        def through(low, high):
+            moved = set()
+            return core_expected.funding_from_history(self.dsn, self.psql_bin, window=(low, high), moved=moved)[:3], moved
+        self.assertEqual(through(4, 5), (({0: 1100 * M, 1: 10 * M}, {0: 100 * M}, 7), set()))
+        self.assertEqual(through(5, 6), (({0: 1105 * M, 1: 10 * M}, {0: 100 * M}, 7), {0}))
+        self.assertEqual(through(7, 7), (({0: 1105 * M, 1: 10 * M}, {0: 105 * M}, 7), set()))
+        cutoff = "(extract(epoch FROM now() - interval '1 day') * 1000000)::bigint"
+        self.sql(f"SELECT * FROM money_history_prune_v2({cutoff}, 100)")
+        self.assertEqual(through(5, 6), (({0: 1105 * M, 1: 10 * M}, {0: 100 * M}, 7), {0}))
 
     def test_totals_with_a_reset_mark_are_not_judged(self):
         cutoff = "(extract(epoch FROM now() - interval '1 day') * 1000000)::bigint"
