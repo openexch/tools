@@ -176,16 +176,18 @@ DATABASE_ROLE_PLAN = {
 # nothing. Gateway's users store is not on the fixture (api-key auth). The money database carries the core projector's
 # V002 too: the market asset lookup table and two views, the balance movements view readable by oe_money_reader only,
 # and V003's retention mark and totals (``optional``: a cut whose projector has no V003 does not create them; present,
-# they are the projector's own and give the retention role nothing).
+# they are the projector's own and give the retention role nothing). The start mark of a history that begins later and its
+# totals (``money_history_start``) are optional for the same reason.
 _PROJECTION_TABLES = ('oe_orders', 'oe_fills', 'oe_order_events', 'oe_projection_state', 'oe_projection_source_memo',
                       'oe_projection_replay', 'oe_projection_schema')
 _PROJECTION_VIEWS = ('gateway_order_history_v1', 'gateway_fills_v1', 'gateway_order_trail_v1', 'gateway_history_heartbeat_v1')
 TABLE_OWNERS = {
     'r01_money': {'tables': {t: MONEY_PROJECTOR_LOGIN for t in ('money_journal', 'money_journal_leg', 'money_market_asset',
                                                                 'money_journal_pruned', 'money_journal_pruned_totals', 'money_catalog',
+                                                                'money_history_start', 'money_history_start_totals',
                                                                 'core_money_schema_migrations')},
                   'optional': ['money_journal_pruned', 'money_journal_pruned_totals', 'money_catalog',
-                               'core_money_schema_migrations'],
+                               'money_history_start', 'money_history_start_totals', 'core_money_schema_migrations'],
                   'views': {v: MONEY_PROJECTOR_LOGIN for v in ('money_journal_leg_asset', 'gateway_balance_movements_v2')},
                   'view_readers': {'money_journal_leg_asset': [], 'gateway_balance_movements_v2': [MONEY_READER_GROUP]},
                   'retention': True, 'retention_tables': ['money_journal', 'money_journal_leg']},
