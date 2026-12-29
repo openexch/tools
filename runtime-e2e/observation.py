@@ -944,15 +944,6 @@ def judge_directory(directory, disabled=()):
     return judge(ss, disabled)
 
 
-def failing_line(verdict, line, text_prefix):
-    """True when ``line`` failed (or, for V1, ended inconclusive) with a text starting with text_prefix."""
-    for doc in verdict['lines']:
-        if doc['line'] == line:
-            texts = doc.get('fail', []) + (doc.get('inconclusive', []) if line == 'V1' else [])
-            return any(t.startswith(text_prefix) for t in texts)
-    return False
-
-
 # The two control builds of the frozen-bridge run: V3 judges the bridge by the core's log position, or reads an
 # unreadable counter as a missing sample. Each must change the run's outcome, with these texts.
 BRIDGE_BY_CORE_POSITION = dict(KINDS, **{'ct-bridge': {'work': ['core_log_position'],

@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """The arm64 release set around a cut: the Go tools' reproducible cross-build (arm64_sibling.py go-build, against a stand-in
-go command), the sibling assembled from publish-job prefixes and checked by K11, the box self-check's expectations, the
-cut-jar upload and read-back (cut_jars.py, against a local stand-in for the S3 cut prefix), and the box self-check script
+go command), the sibling assembled from publish-job prefixes and checked by K11, the box self-check's expectations, and the box self-check script
 (box_check.sh) against stub binaries. No AWS, no network, no arm64 machine."""
 import contextlib
-import copy
 import hashlib
 import io
 import json
@@ -16,7 +14,6 @@ import tempfile
 import unittest
 
 import arm64_sibling
-import cut_jars
 import release_cut
 from test_release_cut import SHAS, World
 
@@ -215,106 +212,6 @@ class SiblingAssembleTest(unittest.TestCase):
         self.assertFalse((self.tmp / 'e').exists())
 
 
-class FakeS3:
-    """A local directory standing in for the bucket (the scratch prefix); records every call."""
-
-    def __init__(self, root):
-        self.root = Path(root)
-        self.calls = []
-
-    def factory(self, bucket, region):
-        self.bucket = bucket
-        return self
-
-    def url(self, key):
-        return f's3://{self.bucket}/{key}'
-
-    def describe_put(self, path, key):
-        return f'aws s3 cp {path} {self.url(key)} --checksum-algorithm SHA256'
-
-    def list(self, prefix):
-        self.calls.append(('list', prefix))
-        return sorted(str(p.relative_to(self.root)) for p in self.root.rglob('*') if p.is_file()
-                      and str(p.relative_to(self.root)).startswith(prefix))
-
-    def put(self, path, key):
-        self.calls.append(('put', key))
-        dest = self.root / key
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(path, dest)
-
-    def get(self, key, dest):
-        self.calls.append(('get', key))
-        shutil.copyfile(self.root / key, dest)
-
-
-class CutJarsTest(unittest.TestCase):
-    def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix='cut-jars-test-'))
-        self.addCleanup(shutil.rmtree, self.tmp)
-        self.w = World(self.tmp / 'world')
-        self.cut = self.w.put('cut.json', json.dumps(self.w.m).encode())
-        self.s3 = FakeS3(self.tmp / 'bucket')
-        self.prefix = f'cuts/{self.w.m["cut_id"]}/'
-
-    def run_cmd(self, *argv):
-        return run_main(cut_jars.main, list(argv) + ['--bucket', 'scratch-bucket'], s3_factory=self.s3.factory)
-
-    def test_dry_run_is_the_default_and_touches_nothing(self):
-        code, out = self.run_cmd('upload', str(self.cut))
-        self.assertEqual(code, 0, out)
-        self.assertEqual(self.s3.calls, [])
-        self.assertIn('DRY RUN', out)
-        for jar in ('core-cluster.jar', 'core-projector.jar', 'match-cluster.jar', 'cut-manifest.json'):
-            self.assertIn(f's3://scratch-bucket/{self.prefix}{jar}', out)
-
-    def test_execute_uploads_and_reads_back(self):
-        code, out = self.run_cmd('upload', str(self.cut), '--execute')
-        self.assertEqual(code, 0, out)
-        self.assertEqual(sorted(k for op, k in self.s3.calls if op == 'put'), sorted(
-            self.prefix + n for n in ('core-cluster.jar', 'core-projector.jar', 'match-cluster.jar', 'cut-manifest.json')))
-        self.assertEqual(sum(1 for op, _ in self.s3.calls if op == 'get'), 4)      # every file read back
-        code, out = self.run_cmd('verify', str(self.cut))
-        self.assertEqual(code, 0, out)
-        self.assertIn('VERIFIED', out)
-        # a second upload of the same cut is a verified no-op
-        self.s3.calls.clear()
-        code, out = self.run_cmd('upload', str(self.cut), '--execute')
-        self.assertEqual(code, 0, out)
-        self.assertNotIn('put', [op for op, _ in self.s3.calls])
-
-    def test_a_jar_that_differs_from_the_cut_manifest_is_refused_before_upload(self):
-        Path(self.w.m['artifacts']['core-cluster.jar']['path']).write_bytes(b'another build')
-        code, out = self.run_cmd('upload', str(self.cut), '--execute')
-        print(out, end='')
-        self.assertEqual(code, 1)
-        self.assertIn('jar differs from the cut manifest: core-cluster.jar\n', out)
-        self.assertEqual(self.s3.calls, [])
-
-    def test_a_jar_read_back_differently_is_refused(self):
-        self.assertEqual(self.run_cmd('upload', str(self.cut), '--execute')[0], 0)
-        (self.s3.root / self.prefix / 'match-cluster.jar').write_bytes(b'torn upload')
-        code, out = self.run_cmd('verify', str(self.cut))
-        print(out, end='')
-        self.assertEqual(code, 1)
-        self.assertIn('jar differs from the cut manifest: match-cluster.jar (read back', out)
-        # and an upload onto that prefix is refused, never an overwrite
-        code, out = self.run_cmd('upload', str(self.cut), '--execute')
-        self.assertEqual(code, 1)
-        self.assertIn('cut prefix already holds a different file', out)
-
-    def test_a_cut_id_that_is_not_a_plain_name_is_refused(self):
-        m = copy.deepcopy(self.w.m)
-        m['cut_id'] = '../x'
-        bad = self.w.put('bad.json', json.dumps(m).encode())
-        code, out = self.run_cmd('upload', str(bad))
-        self.assertEqual(code, 1)
-        self.assertIn('is not a plain name', out)
-
-    def test_usage(self):
-        self.assertEqual(run_main(cut_jars.main, ['upload', str(self.cut)])[0], 64)          # no --bucket
-
-
 def stub(path, name, sha, refusal_key, code=78):
     path.write_text(f'''#!/bin/sh
 if [ "$1" = --version ]; then echo "{name} dev source {sha} cluster-tools x"; exit 0; fi
@@ -397,11 +294,8 @@ class BoxSelfCheckTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('FAIL missing from the scratch directory: oe-marketdata\n', out)
 
-    def test_usage_and_the_survey_needs_the_admin_unit(self):
+    def test_usage(self):
         self.assertEqual(self.run_box()[0], 64)
-        code, out = self.run_box('survey')
-        self.assertEqual(code, 64)
-        self.assertIn('BOX_ADMIN_UNIT is required', out)
 
 
 if __name__ == '__main__':

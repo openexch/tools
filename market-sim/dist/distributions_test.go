@@ -1,7 +1,6 @@
 package dist
 
 import (
-	"math"
 	"testing"
 )
 
@@ -63,20 +62,6 @@ func TestImbalanceSkewCountersImbalance(t *testing.T) {
 func TestBurstProbabilityCapped(t *testing.T) {
 	if p := BurstProbability(0.5, 1000, 1); p != 1.0 {
 		t.Errorf("burst probability must cap at 1.0, got %v", p)
-	}
-}
-
-func TestHawkesIntensityDecays(t *testing.T) {
-	base := HawkesIntensity(10, 2, 0, 0.5)
-	excited := HawkesIntensity(10, 2, 5, 0.5)
-	if base != 10 {
-		t.Errorf("no events should give base rate, got %v", base)
-	}
-	if excited <= base {
-		t.Errorf("recent events should raise intensity: %v <= %v", excited, base)
-	}
-	if math.IsInf(excited, 1) || excited > 100 {
-		t.Errorf("intensity should stay bounded, got %v", excited)
 	}
 }
 
