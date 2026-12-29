@@ -79,13 +79,3 @@ jobs:
         run: money-check/build_pyz.sh "${RUNNER_TEMP}/money-check.pyz"
       - name: runtime-e2e
         run: python3 -m unittest discover -s runtime-e2e -p 'test_*.py'
-
-  # tb-bench: package the jar with the runner's Java 21 (no tests in the module).
-  tb-bench:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    runs-on: ubuntu-24.04
-    timeout-minutes: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && 5 || 15 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Package
-        run: JAVA_HOME="$JAVA_HOME_21_X64" mvn -B -ntp -f tb-bench/pom.xml package

@@ -138,18 +138,6 @@ def check_genesis_order(phases, expected=GENESIS_PHASES):
             raise Violation(f'genesis phase out of order: {later} before {earlier}')
 
 
-T1_ROW = re.compile(r'\.tickSize\(([0-9_]+)L?\)\.minPrice\(([0-9_]+)L?\)\.maxPrice\(([0-9_]+)L?\)\.lotSize\(([0-9_]+)L?\)')
-
-
-def t1_market_rows(source):
-    """tick, min, max, lot of the market rows the ItCoreDriver genesis encodes (one literal row for every market)."""
-    rows = {tuple(int(v.replace('_', '')) for v in hit) for hit in T1_ROW.findall(source)}
-    if len(rows) != 1:
-        raise Violation(f'ItCoreDriver: expected one literal market rows encoding, found {sorted(rows)}')
-    tick, low, high, lot = rows.pop()
-    return {'tick': tick, 'min': low, 'max': high, 'lot': lot}
-
-
 def projector_health_view(body, members, nodes):
     """oe-projector's /health (gateway README "History projector": ``projector.role``, ``.cursor``, ``.halt``, ``.follow``
     with its source index into the configured archives, endpoint, archive id, recording and counts) as the flat keys the
@@ -1553,12 +1541,6 @@ except Exception as e:print(json.dumps({'status':0,'error':str(e)}))
         bridge binds the epoch. users = 0: no fire-and-forget deposits (T1C:269-281); the oracle-grade funding is step 9."""
         self._driver('t1_core_driver', 'ItCoreDriver', 'genesis', PROBE_AERON_DIR, self._ingress('ae'),
                      self.genesis_id(self.life('core')), plan.get('ledger_capacity', 100_000), 0, 'via-bridge')
-
-    def t1_market(self):
-        """The market rows of the pinned ItCoreDriver genesis, read from its source (an earlier constant had maxPrice
-        10^18, the driver sends 1_000_000_000_000_000L = 10^15: the tables differed, so the driver's re-run met STALE at
-        CoreConfig 1, CoreConfigStateMachine.java:94-98 at eb559a7)."""
-        return t1_market_rows(Path(self.m['t1_core_driver']['source_path']).read_text())
 
     def configure_risk(self, plan):
         """Step 8: an explicit RiskConfig per market, recorded as sample.risk."""

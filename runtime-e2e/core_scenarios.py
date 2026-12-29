@@ -152,13 +152,6 @@ def _create(fixture, record, user, side, req, client):
     return row
 
 
-def _fund(fixture, record, kind, user, asset, amount, req, gate):
-    meaning, reply = fixture.core(kind, 'probe-admin', user=user, asset=asset, amount=amount, rh=2, rl=req)
-    outcome = {'ANSWERED': 'ACK', 'REFUSED': 'REJECT'}.get(meaning, 'UNKNOWN')
-    record.append({'request': [2, req], 'kind': kind, 'user': user, 'asset': asset, 'amount': amount,
-                   'outcome': outcome, 'gate': gate, 'reply': reply})
-
-
 def read_tap(path):
     rows = {'dispatch': [], 'order_event': [], 'admission': [], 'order_fault': []}
     if path.exists():

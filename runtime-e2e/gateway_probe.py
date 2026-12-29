@@ -540,12 +540,6 @@ class Client:
     def create(self, target, user, body, key=None, tag=None):
         return self.call('POST', target, '/api/v2/orders', user, body, key or str(uuid.uuid4()), tag)
 
-    def open_ids(self, target, user, market):
-        row = self.call('GET', target, f'/api/v2/orders?marketId={market}', user, tag='open')
-        if row['status'] != 200 or not isinstance(row['reply'], dict):
-            return None
-        return {str(o['orderId']) for o in row['reply'].get('orders') or []}
-
 
 def order_id(row):
     return str(row['reply'].get('orderId')) if isinstance(row.get('reply'), dict) and 200 <= row['status'] < 300 else None

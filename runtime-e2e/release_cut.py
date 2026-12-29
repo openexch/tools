@@ -1515,20 +1515,6 @@ def precheck(roots, pg_rows=None, aeron_dirs=()):
     return {'status': 'REFUSED' if refusals else 'CLEAN', 'refusals': refusals, 'wipe_list': wipe}
 
 
-def projection_rows(f):
-    """{table: rows} of a fixture's money projection database (``r01_money``); {} when the database does not exist yet."""
-    exists = f.psql('postgres', "SELECT count(*) FROM pg_database WHERE datname = 'r01_money'").strip()
-    if exists in ('', '0'):
-        return {}
-    tables = json.loads(f.psql('r01_money', "SELECT COALESCE(json_agg(table_name), '[]'::json) FROM information_schema.tables "
-                                             "WHERE table_schema = 'public' AND table_type = 'BASE TABLE'") or '[]')
-    out = {}
-    for table in tables:
-        if re.fullmatch(r'[a-z_][a-z0-9_]*', table) and not table.startswith('flyway'):
-            out[table] = int(f.psql('r01_money', f'SELECT count(*) FROM "{table}"').strip() or 0)
-    return out
-
-
 # ------------------------------------------------------------------ the activation record
 
 ADMIN_RESULTS = {0: 'ACCEPTED', 1: 'DUPLICATE', 2: 'REJECTED', 3: 'ADOPTED', 4: 'STALE'}

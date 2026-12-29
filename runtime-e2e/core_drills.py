@@ -801,17 +801,6 @@ def progress(points, lo, hi, inside=False):
     return rises, round(gap, 3), n
 
 
-def at_or_before(points, t):
-    hit = point_at_or_before(points, t)
-    return None if hit is None else hit[1]
-
-
-def point_at_or_before(points, t):
-    """The last (t, value) read at or before ``t``, or None."""
-    hits = [p for p in points if p[0] <= t]
-    return hits[-1] if hits else None
-
-
 def release_entries(me_journal):
     return [(e['journal_seq'], r) for e in me_journal if e['type'] == 'release' for r in e.get('releases') or []]
 
@@ -1413,9 +1402,6 @@ class ScheduleDrills:
 
     def active_forwarders(self):
         return [s for s in FORWARDERS if (self.f.slots.get(s) or {}).get('state') == 'STARTED' and s not in self.removed]
-
-    def life_genesis_id(self):
-        return int(self.f.genesis_id(self.f.life('core')), 16)
 
     def health_of(self, role):
         port, _ = self.f.ready_target(role)

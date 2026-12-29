@@ -502,16 +502,6 @@ class MdDrill(CriticalPathDrill):
             return None
         return rows[0] if rows else None
 
-    def wait_condition(self, name, bound_s):
-        """Poll md0's /ready until the condition ``name`` is not among its failing ones; the wait in s, or None."""
-        started = self.clock()
-        while self.clock() - started < bound_s:
-            status, body = self.admin('/ready')
-            if isinstance(body, dict) and name not in (body.get('failing') or []) and status in (200, 503):
-                return round(self.clock() - started, 3)
-            self.sleep(self.md['MD_POLL_MS'] / 1000)
-        return None
-
     def wait_ready(self, path='/ready/session', bound_s=None):
         """Poll md0's ``path`` until 200 or the bound; (answered 200, waited s, last body)."""
         started, body = self.clock(), None

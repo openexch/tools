@@ -30,7 +30,6 @@ The live demo runs this stack. To run it on one machine, see [openexchange](http
 | [`market-sim/`](market-sim/README.md) | Agent-based market simulator and demo canary with a health endpoint | the gateway's REST API and user stream | Go |
 | [`money-check/`](money-check/README.md) | Read-only money invariant checker (conservation, locked equals open holds, every hold on a live order, non-negativity) | the core (both sides from the core and its money history) | Python |
 | [`obs-sampler/`](obs-sampler/README.md) | Read-only observation sampler, one per host; its sample files are judged offline by `runtime-e2e/observation.py` | any host of the core topology | Go |
-| `tb-bench/` | TigerBeetle two-phase benchmark driver kept from the ledger evaluation | a TigerBeetle cluster | Java |
 
 ## Build and test
 
@@ -42,10 +41,6 @@ The live demo runs this stack. To run it on one machine, see [openexchange](http
 # Python tools: standard library only
 python3 -m unittest discover -s runtime-e2e -p 'test_*.py'
 (cd money-check && python3 -m unittest test_money_check)
-
-# TigerBeetle bench (Java 21, Maven); the client is pinned to TigerBeetle 0.17.9 in pom.xml
-mvn -f tb-bench/pom.xml package
-java -jar tb-bench/target/tb-bench.jar help
 ```
 
 The `runtime-e2e` unit tests need no Docker; running scenarios does. See [runtime-e2e/README.md](runtime-e2e/README.md).

@@ -20,7 +20,3 @@ obs-sampler/obs-sampler
 .DS_Store
 Thumbs.db
 anchors.json
-
-# Maven build output (tb-bench)
-target/
-dependency-reduced-pom.xml
