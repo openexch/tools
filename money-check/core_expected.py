@@ -36,7 +36,12 @@ The invariants, each exact for every user:
                    of the deleted deposits and withdrawals in money_journal_pruned_totals: they are read in the same
                    statement as the stored rows and added, so the result is the same before and after a delete, and
                    the check says how many movements below which journal seq come from those totals. A history cut
-                   without totals (money_journal_pruned.totals_unknown_through > 0) is INDETERMINATE
+                   without totals (money_journal_pruned.totals_unknown_through > 0) is INDETERMINATE.
+                   A money history that an operator began at journal seq N, the movements below it being lost
+                   (money_history_start), is INDETERMINATE until the core's totals of one later movement were accepted
+                   (money_history_start_totals: what the core held right before N). From then on it is judged, to the
+                   last unit, as amount at the start + deposits - withdrawals; a difference older than the accepted
+                   totals cannot be found by anybody, so every such answer says before which time nothing is proven
   locked_vs_holds  locked equals the sum of the core's hold entries per user and asset
   holds_live       every hold belongs to a live order of the same user and hold asset (else: a residual hold)
   order_holds      every live order has a hold, and it equals the value recomputed from the order's fields:
@@ -376,7 +381,9 @@ def stable_read(reader, retries, wait_ms, sleep=time.sleep, stable=content_stabl
 
 HISTORY_PROBE_SQL = ("SELECT (to_regclass('money_journal_pruned') IS NOT NULL "
                      "AND to_regclass('money_journal_pruned_totals') IS NOT NULL)::int "
-                     "+ 2 * (to_regclass('money_catalog') IS NOT NULL)::int")
+                     "+ 2 * (to_regclass('money_catalog') IS NOT NULL)::int "
+                     "+ 4 * (to_regclass('money_history_start') IS NOT NULL "
+                     "AND to_regclass('money_history_start_totals') IS NOT NULL)::int")
 # The journal primary key is a dense sequence. Endpoints alone miss holes
 # inside the retained interval, including offsetting deposits and withdrawals.
 HISTORY_CATALOG_SQL = (" UNION ALL SELECT 'C', genesis_id, asset_count, "
@@ -393,6 +400,12 @@ HISTORY_SQL = ("SELECT 'J', asset_id, movement_type, COALESCE(sum(amount), 0), c
 HISTORY_PRUNED_SQL = (" UNION ALL SELECT 'T', asset_id, movement_type, amount, movements FROM money_journal_pruned_totals "
                       "WHERE movement_type IN (2, 3) "
                       "UNION ALL SELECT 'M', through_seq, totals_unknown_through, 0, 0 FROM money_journal_pruned")
+# A history that does not begin at the first movement: where it begins (S), its genesis and time (B) and, per asset, what
+# the core held right before it (O), written when an operator accepted the core's totals as of totals_seq.
+HISTORY_START_SQL = (" UNION ALL SELECT 'S', first_seq, COALESCE(totals_seq, 0), COALESCE(totals_time_us, 0), 0 "
+                     "FROM money_history_start "
+                     "UNION ALL SELECT 'B', genesis_id, 0, first_time_us, 0 FROM money_history_start "
+                     "UNION ALL SELECT 'O', asset_id, 0, amount, 0 FROM money_history_start_totals")
 
 
 def _history_psql(dsn, psql, run, timeout, sql):
@@ -438,14 +451,18 @@ def funding_from_history(dsn, psql="psql", run=subprocess.run, timeout=30, prune
     withdrawals at or below journal seq ``through_seq`` are in the result from the totals, not from stored rows. A mark
     and totals that do not fit the stored rows (the first stored journal seq is not the mark plus one, or totals with
     the mark at 0) add ``"inconsistent"``, the reason: the sums cannot be trusted either way and are not judged.
+    A history that an operator began above the first movement adds ``"start"``: {"first_seq", "first_time_us",
+    "totals_seq", "totals_time_us", "amounts"}, the last three 0, 0 and {} until the core's totals were accepted.
     ``pruned_totals=False`` is a control only: the totals are not added (the check as it was before it knew them).
     ``window`` (low, high) sums the movements up to journal seq high only, and adds to the set ``moved`` every asset with
     a deposit or withdrawal above low and not above high."""
     schema = _history_psql(dsn, psql, run, timeout, HISTORY_PROBE_SQL).strip()
-    if schema not in ("0", "1", "3"):
+    if schema not in ("0", "1", "3", "7"):
         raise OperationalError("incomplete money history schema")
     sql = (_history_sql_through(*window) if window else HISTORY_SQL) + (HISTORY_PRUNED_SQL if schema != "0" else "")
-    out = _history_psql(dsn, psql, run, timeout, sql + (HISTORY_CATALOG_SQL if schema == "3" else ""))
+    sql += (HISTORY_CATALOG_SQL if schema in ("3", "7") else "") + (HISTORY_START_SQL if schema == "7" else "")
+    out = _history_psql(dsn, psql, run, timeout, sql)
+    begins, begun, amounts = None, None, {}
     catalog, retained, seen = None, None, set()
     dep, wd, head, first, mark, from_totals, total_rows = {}, {}, None, None, None, 0, 0
     for line in out.split():
@@ -456,12 +473,12 @@ def funding_from_history(dsn, psql="psql", run=subprocess.run, timeout=30, prune
             kind, a, b, c, d = f[0], int(f[1]), int(f[2]), int(f[3]), int(f[4])
         except ValueError as e:
             raise OperationalError(f"money history answer not understood: {line!r}: {e}")
-        if kind in ("C", "H", "N", "M"):
+        if kind in ("C", "H", "N", "M", "S", "B"):
             if kind in seen:
                 raise OperationalError("duplicate history metadata")
             seen.add(kind)
         if kind == "C":
-            if schema != "3" or not 0 < a < 2**63 or not 2 <= b <= 64:
+            if schema not in ("3", "7") or not 0 < a < 2**63 or not 2 <= b <= 64:
                 raise OperationalError("invalid history catalog")
             catalog, retained = (a, b), c
         elif kind == "H":
@@ -472,6 +489,12 @@ def funding_from_history(dsn, psql="psql", run=subprocess.run, timeout=30, prune
             mark = (a, b)
         elif kind == "W" and window:
             moved.add(a)
+        elif kind == "S" and schema == "7":
+            begins = (a, b, c)
+        elif kind == "B" and schema == "7":
+            begun = (a, c)
+        elif kind == "O" and schema == "7" and a not in amounts:
+            amounts[a] = c
         elif kind in ("J", "T") and b in (2, 3):
             if kind == "T":
                 from_totals += d
@@ -497,15 +520,62 @@ def funding_from_history(dsn, psql="psql", run=subprocess.run, timeout=30, prune
     if window and pruned and pruned["through_seq"] > window[1]:
         pruned["inconsistent"] = (f"the retention mark is at journal seq {pruned['through_seq']}, above the position "
                                   f"{window[1]} the balances were read at")
+    if begins or begun or amounts:
+        if not begins or not begun or not catalog or mark is None:
+            raise OperationalError("the start of the money history is incomplete")
+        start = {"first_seq": begins[0], "first_time_us": begun[1], "totals_seq": begins[1], "totals_time_us": begins[2],
+                 "amounts": amounts}
+        pruned = pruned or {"through_seq": mark[0], "movements": from_totals, "totals_unknown_through": mark[1]}
+        pruned["start"] = start
+        misfit = _start_misfit(start, begun[0], mark, head, catalog)
+        if misfit:
+            pruned["inconsistent"] = misfit
     if catalog:
         if first is None or mark is None or min(first, head, *mark) < 0 or (head == 0) != (first == 0):
             raise OperationalError("missing or inconsistent catalog history bounds")
+        if head == 0 and begins and not total_rows and not dep and not wd and retained == 0:
+            return dep, wd, head, pruned, catalog       # begun, and the projector stored nothing yet: never judged
         if retained != head - mark[0] or (head > 0 and first != mark[0] + 1) or mark[1] > mark[0]:
             raise OperationalError("catalog history is not contiguous above the retention mark")
         if head == 0 and (mark != (0, 0) or total_rows or dep or wd):
             raise OperationalError("unexpected movement in empty catalog history")
         return dep, wd, head, pruned, catalog
     return dep, wd, head, pruned
+
+
+def _start_misfit(start, genesis, mark, head, catalog):
+    """Why the recorded start does not belong to this history, or None."""
+    first, accepted = start["first_seq"], start["totals_seq"]
+    if genesis != catalog[0]:
+        return f"the start of the money history was set for genesis {genesis}, the history is of genesis {catalog[0]}"
+    if first < 2 or start["first_time_us"] < 1 or mark[1] != first - 1 or mark[0] < first - 1:
+        return (f"the money history is recorded to begin at journal seq {first}, and its retention mark names "
+                f"{mark[1]} as the last movement without totals, not {first - 1}")
+    if accepted == 0:
+        return "amounts at the start of the money history without accepted totals" if start["amounts"] else None
+    if accepted < first or start["totals_time_us"] < start["first_time_us"] or (head and accepted > head):
+        return f"totals accepted as of journal seq {accepted} do not fit a history from {first} to {head}"
+    # The totals name every asset there was when they were accepted. An asset listed later has none: it began at zero.
+    named = len(start["amounts"])
+    if not 2 <= named <= catalog[1] or set(start["amounts"]) != set(range(named)) or min(start["amounts"].values()) < 0:
+        return f"the accepted totals do not name each of the {catalog[1]} assets once"
+    return None
+
+
+def utc_text(us):
+    """A cluster time in microseconds as UTC, to the second above: nothing before that second is called proven."""
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(-(-us // 1_000_000)))
+
+
+def _not_accepted_text(start):
+    return (f"the money history begins at journal seq {start['first_seq']} ({utc_text(start['first_time_us'])}): the "
+            f"movements before it are lost, and the core's totals were not accepted, so deposits and withdrawals before "
+            f"it are unknown")
+
+
+def history_start(funding):
+    """The start of a history that does not begin at the first movement, or None."""
+    return (funding[3] or {}).get("start") if funding is not None and len(funding) > 3 else None
 
 
 FUNDING_ASSET_KEYS = {"deposits", "withdrawals"}
@@ -624,7 +694,8 @@ def catalog_identity(funding):
 def conservation_rows(bal, funding):
     """(per_asset, drifts): per asset that appears in the balances or the funding, the core's total (available +
     locked over every user) and the funding's deposits and withdrawals, and the assets where the total is not deposits
-    minus withdrawals. Both empty with no funding."""
+    minus withdrawals. A history that begins later, once the core's totals were accepted, adds what the core held at its
+    start ("at_start"). Both empty with no funding."""
     if funding is None:
         return [], []
     dep, wd = funding[0], funding[1]
@@ -634,9 +705,14 @@ def conservation_rows(bal, funding):
     drifts, per_asset = [], []
     catalog = catalog_identity(funding)
     declared = set(range(catalog[1])) if catalog else set()
+    start = history_start(funding)
+    amounts = start["amounts"] if start and start["totals_seq"] else None
     for a in sorted(set(per) | set(dep) | set(wd) | declared):
         exp = dep.get(a, 0) - wd.get(a, 0)
         per_asset.append({"assetId": a, "total": per.get(a, 0), "deposits": dep.get(a, 0), "withdrawals": wd.get(a, 0)})
+        if amounts is not None:
+            exp += amounts.get(a, 0)
+            per_asset[-1]["at_start"] = amounts.get(a, 0)
         if per.get(a, 0) != exp:
             drifts.append(_drift("conservation", userId=None, assetId=a, expected=exp, actual=per.get(a, 0),
                                  gap=per.get(a, 0) - exp))
@@ -660,8 +736,10 @@ def judge(dump, orders, funding, zero_users=(), counters=None):
     core_head, unheaded = core_journal_head(counters)
     history_head = funding[2] if funding is not None else None
     pruned = funding[3] if funding is not None and len(funding) > 3 else None
+    pruned = pruned and {k: v for k, v in pruned.items() if k != "start"}
     per_asset, drifts = conservation_rows(bal, funding)
     catalog = catalog_identity(funding)
+    start = history_start(funding)
     # Empty balances require an independent identity from every core member and the history.
     catalog_expected = any(v.get("core_catalog_genesis_id") or v.get("core_catalog_assets")
                            for v in (counters or {}).values())
@@ -670,7 +748,7 @@ def judge(dump, orders, funding, zero_users=(), counters=None):
             or {v.get("core_member_id") for v in counters.values()} != set(range(len(counters)))
             or any((v.get("core_catalog_genesis_id"), v.get("core_catalog_assets")) != catalog
                    or v.get("core_money_journal_enabled") != 1 for v in counters.values())
-            or (history_head == 0 and (core_head != 0 or bal or holds or live
+            or (history_head == 0 and not start and (core_head != 0 or bal or holds or live
                                        or any(v.get("core_journal_seq") != 0 for v in counters.values())))):
         checks.append({"name": "conservation", "status": "INDETERMINATE", "drifts": [],
                        "reason": "catalog identity, journal or initial balances not proven"})
@@ -686,6 +764,9 @@ def judge(dump, orders, funding, zero_users=(), counters=None):
                        "reason": f"the core's money journal head (core_journal_seq, an integer on every member) was not "
                                  f"read{' on ' + ', '.join(unheaded) if unheaded else ''}: the money history at journal "
                                  f"{history_head} cannot be placed against the core"})
+    elif start and history_head == 0:
+        checks.append({"name": "conservation", "status": "INDETERMINATE", "drifts": [], "per_asset": per_asset,
+                       "reason": f"the money history begins at journal seq {start['first_seq']} and holds no movement yet"})
     elif history_head < core_head:
         checks.append({"name": "conservation", "status": "INDETERMINATE", "drifts": [], "per_asset": per_asset,
                        "reason": f"the money history is behind the core: journal {history_head} of {core_head}"})
@@ -693,7 +774,10 @@ def judge(dump, orders, funding, zero_users=(), counters=None):
         # neither a breach nor a pass: the pieces the sum is made of do not belong together
         checks.append({"name": "conservation", "status": "INDETERMINATE", "drifts": [], "pruned": pruned,
                        "per_asset": per_asset, "reason": pruned["inconsistent"]})
-    elif pruned and pruned["totals_unknown_through"] > 0:
+    elif start and not start["totals_seq"]:
+        checks.append({"name": "conservation", "status": "INDETERMINATE", "drifts": [], "pruned": pruned,
+                       "per_asset": per_asset, "reason": _not_accepted_text(start)})
+    elif pruned and pruned["totals_unknown_through"] > 0 and not start:
         # a history cut by a delete that kept no sums: any number computed from what is left would be a guess
         checks.append({"name": "conservation", "status": "INDETERMINATE", "drifts": [], "pruned": pruned,
                        "per_asset": per_asset, "reason": f"the money history holds no movement at or below journal seq "
@@ -707,10 +791,17 @@ def judge(dump, orders, funding, zero_users=(), counters=None):
             # no asset in the core and none in the funding: there is nothing to conserve, and nothing proven
             check = {"name": "conservation", "status": "INDETERMINATE", "drifts": [],
                      "reason": "no asset in the core's balances or the money history: nothing to judge"}
+        notes = []
+        if start:
+            notes.append(f"cannot be proven before {utc_text(start['totals_time_us'])}: the money history begins at journal "
+                         f"seq {start['first_seq']}, with the core's totals accepted as of journal seq {start['totals_seq']}")
         if pruned:
             check["pruned"] = pruned
-            check["note"] = (f"{pruned['movements']} deposits and withdrawals at or below journal seq "
-                             f"{pruned['through_seq']} come from the pruned totals (age retention deleted their rows)")
+        if pruned and (pruned["movements"] or not start):
+            notes.append(f"{pruned['movements']} deposits and withdrawals at or below journal seq "
+                         f"{pruned['through_seq']} come from the pruned totals (age retention deleted their rows)")
+        if notes:
+            check["note"] = "; ".join(notes)
         checks.append(check)
 
     # locked equals the sum of holds
@@ -779,6 +870,14 @@ def judge(dump, orders, funding, zero_users=(), counters=None):
                        **({"reason": "counter missing on " + ", ".join(missing)} if missing else {})})
     residual = [d for c in checks if c["name"] in ("holds_live", "zero_holds") for d in c["drifts"]]
     return checks, residual, len(live)
+
+
+def _awaits_totals(check, funding):
+    """Conservation is left unjudged for the one reason that the core's totals at the start of the history were not
+    accepted. More attempts cannot change that."""
+    start = history_start(funding)
+    return bool(start and not start["totals_seq"] and check["status"] == "INDETERMINATE"
+                and check.get("reason") == _not_accepted_text(start))
 
 
 def judge_moving(d1, o1, d2, o2, funding, moved, zero_users=(), counters=None):
@@ -919,11 +1018,22 @@ class MovingSweep:
                     c["status"] = "FAIL"
             self.last["residual"] = [d for d in residual if self.streak[self._key(d)] >= CONFIRM_ATTEMPTS]
             return True
-        return self.status == "OK" and self.n >= min(2, self.retries)
+        settled = self.status == "OK" or (self.status == "INDETERMINATE" and not moved and all(
+            c["status"] != "INDETERMINATE" or _awaits_totals(c, funding) for c in checks))
+        return settled and self.n >= min(2, self.retries)
 
 
 def residual_text(d):
     return f"residual hold: user {d['userId']} asset {d['assetId']} {d['actual']}"
+
+
+def _name_history_start(result, funding):
+    """A key of its own: whoever reads an answer without knowing it must not take the verdict for one since genesis."""
+    start = history_start(funding)
+    if start:
+        result["history_start"] = {"first_seq": start["first_seq"], "first_time_us": start["first_time_us"],
+                                   "totals_seq": start["totals_seq"] or None,
+                                   "proven_from_us": start["totals_time_us"] or None}
 
 
 def _moving_result(result, moving, t0):
@@ -934,6 +1044,7 @@ def _moving_result(result, moving, t0):
         result["per_asset"] = conservation["per_asset"]
     if catalog_identity(funding):
         result["catalog_genesis_id"] = catalog_identity(funding)[0]
+    _name_history_start(result, funding)
     result.update(statement=STATEMENT_MOVING, judged_by="position", status=status, checks=last["checks"],
                   judged_at={"core_journal_seq": last["at"], "history_head": funding[2]},
                   residual_holds=last["residual"], position=dump["markers"], live_orders=last["live"],
@@ -976,6 +1087,7 @@ def sweep(reader, funding_source, zero_users=(), counters_source=None, retries=5
                            "history_head": history_head if type(history_head) is int else None}
     if catalog_identity(funding):
         result["catalog_genesis_id"] = catalog_identity(funding)[0]
+    _name_history_start(result, funding)
     result.update(status="VIOLATED" if violated else "INDETERMINATE" if indeterminate else "OK", checks=checks, residual_holds=residual, position=dump["markers"],
                   live_orders=n_live, hold_entries=len(dump["holds"]), balance_rows=len(dump["balances"]),
                   accounts=len({b[0] for b in dump["balances"]}), violated=violated,

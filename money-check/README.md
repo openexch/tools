@@ -77,6 +77,22 @@ file is `{"head": <journal seq>, "<assetId>": {"deposits": n, "withdrawals": n},
 must include the totals in its sums and may carry the mark as `"pruned"` (`{"through_seq", "movements",
 "totals_unknown_through"}`). Any other key, a missing field or a number that is not an integer refuses it (exit 1).
 
+A money history that begins later: when its database is lost and no member's journal holds the first movements any more,
+an operator can record once where the history begins (the projector's `MoneyHistoryStart`). The check then reads
+`money_history_start` and `money_history_start_totals` in the same statement. Until the core's own totals were accepted,
+conservation is INDETERMINATE and the reason names where the history begins. Afterwards it is judged to the last unit as
+amount at the start + deposits - withdrawals. A difference older than the accepted totals cannot be found by anybody, so
+the conservation line, passed or failed, always says `cannot be proven before <time>`, the answer carries
+`history_start` (`{"first_seq", "first_time_us", "totals_seq", "proven_from_us"}`, the last two `null` until totals were
+accepted), and each `per_asset` row carries `at_start`, 0 for an asset listed after the totals were accepted. A history
+from the first movement has none of the three. A start that does not fit the stored rows, the retention mark or the
+catalog is INDETERMINATE. A funding file cannot carry a start: written from such a history, its mark has
+`totals_unknown_through` above 0 and it is not judged. The login also needs SELECT on the two tables.
+
+Both work together: while trading runs, a history that begins later is judged by position too, with the same line, key
+and `at_start`. Before the totals were accepted the answer is INDETERMINATE after two clean attempts and its `per_asset`
+totals are the core's at `judged_at.core_journal_seq`, the ones an operator can accept.
+
 The answers are read strictly: each program prints one JSON document with exactly its keys (a key named twice in one
 object refuses); every number is an integer; an order's `status`, `side`, `type` and `tif` are names of the core's
 schema; an order, a balance (user, asset) or a hold (order, user, asset) named twice refuses. Each is an operational

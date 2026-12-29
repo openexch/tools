@@ -1308,6 +1308,248 @@ class WhileTrading(unittest.TestCase):
         self.assertIn("above the position 7", pruned["inconsistent"])
 
 
+
+
+class HistoryThatBeginsLater(unittest.TestCase):
+    """A money history whose first movements are lost and that an operator began at journal seq 6: not judged until the
+    core's totals were accepted, judged to the last unit from then on, and never without saying since when."""
+
+    # the core holds 1000 and 10; 5 came in and 5 went out from seq 6 on, so it held 1000 and 10 right before it
+    ROWS = ["J,0,2,500000000,1", "J,0,3,500000000,1", "H,7,0,0,0", "N,6,0,0,0", "M,5,5,0,0", "C,71,2,2,0",
+            "B,71,0,1700000000000001,0"]
+    BEGUN = ROWS + ["S,6,0,0,0"]
+    ACCEPTED = ROWS + ["S,6,7,1700000060000001,0", f"O,0,0,{1000 * M},0", f"O,1,0,{10 * M},0"]
+    SINCE = "2023-11-14T22:14:21Z"      # the accepted movement's time, to the second above
+
+    @staticmethod
+    def history(rows):
+        return core_expected.funding_from_history("dsn", run=lambda argv, **kw:
+            Proc(0, "7" if "to_regclass" in argv[-1] else "\n".join(rows)))
+
+    @staticmethod
+    def counters(head=7, assets=2):
+        return {"m0": {"core_pending_commands": 0, "core_release_backlog": 0, "core_journal_seq": head, "core_member_id": 0,
+                       "core_catalog_genesis_id": 71, "core_catalog_assets": assets, "core_money_journal_enabled": 1}}
+
+    def judged(self, rows, state=CLEAN, **core):
+        funding = self.history(rows)
+        result, code, _ = sweep(FakeCore([state]), funding=lambda: funding, counters_source=lambda: self.counters(**core))
+        return result, code, [c for c in result["checks"] if c["name"] == "conservation"][0]
+
+    def test_without_accepted_totals_it_is_not_judged_and_says_where_it_begins(self):
+        result, code, check = self.judged(self.BEGUN)
+        self.assertEqual((code, check["status"], check["drifts"]), (4, "INDETERMINATE", []), json.dumps(check))
+        self.assertIn("begins at journal seq 6 (2023-11-14T22:13:21Z)", check["reason"])
+        self.assertIn("the core's totals were not accepted", check["reason"])
+        self.assertEqual(result["history_start"], {"first_seq": 6, "first_time_us": 1700000000000001, "totals_seq": None,
+                                                   "proven_from_us": None})
+
+    def test_with_accepted_totals_it_passes_and_always_says_since_when(self):
+        result, code, check = self.judged(self.ACCEPTED)
+        self.assertEqual((code, check["status"]), (0, "PASS"), json.dumps(check))
+        self.assertIn(f"cannot be proven before {self.SINCE}", check["note"])
+        self.assertEqual(result["history_start"]["proven_from_us"], 1700000060000001)
+        self.assertEqual(result["per_asset"][0], {"assetId": 0, "total": 1000 * M, "deposits": 5 * M,
+                                                  "withdrawals": 5 * M, "at_start": 1000 * M})
+        import contextlib
+        import io
+        from money_check import print_core
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            print_core(result)
+        self.assertIn(f"nothing before {self.SINCE} is proven", out.getvalue())
+
+    def test_one_smallest_unit_either_way_is_found_after_the_start(self):
+        for asset, unit in ((0, 1), (0, -1), (1, 1), (1, -1)):
+            with self.subTest(asset=asset, unit=unit):
+                rows = [r for r in self.ACCEPTED if not r.startswith(f"O,{asset},")]
+                rows.append(f"O,{asset},0,{(1000 if asset == 0 else 10) * M + unit},0")
+                result, code, check = self.judged(rows)
+                self.assertEqual((code, check["status"]), (2, "FAIL"))
+                self.assertEqual([(d["assetId"], d["gap"]) for d in check["drifts"]], [(asset, -unit)])
+                self.assertIn(f"cannot be proven before {self.SINCE}", check["note"])
+
+    def test_the_text_stays_when_retention_deleted_movements_above_the_start(self):
+        rows = ["J,0,3,500000000,1", "H,7,0,0,0", "N,7,0,0,0", "M,6,5,0,0", "T,0,2,500000000,1", "C,71,2,1,0",
+                *self.ACCEPTED[6:]]
+        _, code, check = self.judged(rows)
+        self.assertEqual((code, check["status"]), (0, "PASS"), json.dumps(check))
+        self.assertIn(f"cannot be proven before {self.SINCE}", check["note"])
+        self.assertIn("1 deposits and withdrawals at or below journal seq 6 come from the pruned totals", check["note"])
+
+    def test_a_start_that_does_not_belong_to_the_history_is_not_judged(self):
+        swap = lambda old, *new: [r for r in self.ACCEPTED if r != old] + list(new)
+        for name, rows, part in (
+                ("another genesis", swap("B,71,0,1700000000000001,0", "B,72,0,1700000000000001,0"), "genesis 72"),
+                ("the mark names another movement", swap("M,5,5,0,0", "M,5,4,0,0"), "not 5"),
+                ("accepted past the head", swap("S,6,7,1700000060000001,0", "S,6,8,1700000060000001,0"), "journal seq 8"),
+                ("accepted before the start", swap("S,6,7,1700000060000001,0", "S,6,5,1700000060000001,0"), "journal seq 5"),
+                ("an asset without a total", swap(f"O,1,0,{10 * M},0"), "each of the 2 assets"),
+                ("a total of no asset", swap("", "O,2,0,0,0"), "each of the 2 assets"),
+                ("amounts nobody accepted", self.BEGUN + ["O,0,0,1,0"], "without accepted totals")):
+            with self.subTest(name):
+                _, code, check = self.judged(rows)
+                self.assertEqual((code, check["status"], check["drifts"]), (4, "INDETERMINATE", []), json.dumps(check))
+                self.assertIn(part, check["reason"])
+
+    def test_an_incomplete_or_doubled_start_is_operational(self):
+        for rows in (self.ROWS, self.ROWS[:-1] + ["S,6,0,0,0"], self.BEGUN + ["S,6,0,0,0"],
+                     self.ACCEPTED + [f"O,0,0,{1000 * M},0"]):
+            with self.subTest(rows=rows), self.assertRaises(core_expected.OperationalError):
+                self.history(rows)
+
+    def test_an_asset_listed_after_the_totals_began_at_zero(self):
+        core = {"head": 8, "assets": 3}
+        listed = [{"H,7,0,0,0": "H,8,0,0,0", "C,71,2,2,0": "C,71,3,3,0"}.get(r, r) for r in self.ACCEPTED]
+        result, code, check = self.judged(listed, **core)
+        self.assertEqual((code, check["status"]), (0, "PASS"), json.dumps(check))
+        self.assertEqual(result["per_asset"][2], {"assetId": 2, "total": 0, "deposits": 0, "withdrawals": 0, "at_start": 0})
+        # a deposit of it that the core does not hold is found
+        self.assertEqual(self.judged(listed + ["J,2,2,5,1"], **core)[1], 2)
+        # totals with an asset left out between the others are not judged
+        holed = [r for r in listed if not r.startswith("O,1,")] + ["O,2,0,0,0"]
+        _, code, check = self.judged(holed, **core)
+        self.assertEqual((code, check["status"]), (4, "INDETERMINATE"))
+        self.assertIn("do not name each", check["reason"])
+
+    def test_a_begun_history_that_is_still_empty_is_not_judged(self):
+        rows = ["H,0,0,0,0", "N,0,0,0,0", "M,5,5,0,0", "C,71,2,0,0", "B,71,0,1700000000000001,0", "S,6,0,0,0"]
+        _, code, check = self.judged(rows)
+        self.assertEqual((code, check["status"]), (4, "INDETERMINATE"))
+        self.assertIn("holds no movement yet", check["reason"])
+
+    def test_a_history_since_genesis_answers_as_before(self):
+        rows = [f"J,0,2,{1000 * M},1", f"J,1,2,{10 * M},1", "H,7,0,0,0", "N,1,0,0,0", "M,0,0,0,0", "C,71,2,7,0"]
+        result, code, check = self.judged(rows)
+        self.assertEqual((code, check["status"]), (0, "PASS"), json.dumps(check))
+        self.assertNotIn("history_start", result)
+        self.assertNotIn("note", check)
+        self.assertNotIn("at_start", result["per_asset"][0])
+
+
+class LostStartCore(TradingCore):
+    """An exchange that never stands still and whose money history begins at journal seq FIRST: what came in and went out
+    before it is lost. ``accept`` records the core's totals the way an operator does, from an answer of the check."""
+
+    FIRST = 61
+    TIME = 1700000000000001
+
+    def __init__(self, seed=1, accepted=True, **kw):
+        super().__init__(seed, **kw)
+        self.move(2, 5, 0, 9 * M)
+        self.move(3, 5, 1, 4 * M)
+        self.accepted = None
+        if accepted:
+            self.accept(len(self.journal), self.totals(len(self.journal)))
+
+    def totals(self, seq, since=1):
+        out = {0: 0, 1: 0}
+        for kind, asset, amount in self.journal[since - 1:seq]:
+            out[asset] += {2: amount, 3: -amount}.get(kind, 0)
+        return out
+
+    def accept(self, seq, totals):
+        after = self.totals(seq, self.FIRST)
+        self.accepted = (seq, {a: totals[a] - after[a] for a in totals})
+
+    def counters(self):
+        return {url: dict(v, core_member_id=i, core_catalog_genesis_id=71, core_catalog_assets=2, core_money_journal_enabled=1)
+                for i, (url, v) in enumerate(sorted(super().counters().items()))}
+
+    def history(self, window=None, moved=None):
+        head = len(self.journal) - max(0, self.lag - self.sleeps * 10)
+        low, high = window or (0, head)
+        kept = [(seq, *m) for seq, m in enumerate(self.journal[:head], 1) if seq >= self.FIRST and m[0] in (2, 3)]
+        rows = [f"J,{a},{kind},{amount},1" for seq, kind, a, amount in kept if seq <= high]
+        rows += [f"W,{a},0,0,1" for seq, _, a, _ in kept if window and low < seq <= high]
+        cut = self.FIRST - 1
+        rows += [f"H,{head},0,0,0", f"N,{self.FIRST},0,0,0", f"M,{cut},{cut},0,0", f"C,71,2,{head - cut},0",
+                 f"B,71,0,{self.TIME},0"]
+        seq, amounts = self.accepted or (0, {})
+        rows += [f"S,{self.FIRST},{seq},{self.TIME + 60_000_000 if seq else 0},0"]
+        rows += [f"O,{a},0,{v},0" for a, v in amounts.items()]
+        return core_expected.funding_from_history("dsn", run=lambda argv, **kw: Proc(
+            0, "7" if "to_regclass" in argv[-1] else "\n".join(rows)), window=window, moved=moved)
+
+
+class WhileTradingOverALaterStart(unittest.TestCase):
+    """Both at once: an exchange that never stands still, over a money history that begins later."""
+
+    SINCE = HistoryThatBeginsLater.SINCE
+
+    def test_a_healthy_exchange_passes_and_says_since_when(self):
+        for seed in range(20):
+            with self.subTest(seed=seed):
+                result, code, _ = LostStartCore(seed).sweep()
+                self.assertEqual((code, result["status"], result["judged_by"]), (0, "OK", "position"), result["checks"])
+                begins = dict(result["history_start"])
+                self.assertGreaterEqual(begins.pop("totals_seq"), 82)
+                self.assertEqual(begins, {"first_seq": 61, "first_time_us": LostStartCore.TIME,
+                                          "proven_from_us": LostStartCore.TIME + 60_000_000})
+                self.assertIn(f"cannot be proven before {self.SINCE}", result["checks"][0]["note"])
+                self.assertEqual(result["catalog_genesis_id"], 71)
+                for r in result["per_asset"]:
+                    self.assertGreater(r["at_start"], 0)
+                    self.assertEqual(r["total"], r["at_start"] + r["deposits"] - r["withdrawals"])
+
+    def test_one_smallest_unit_is_found_and_the_answer_still_says_since_when(self):
+        for asset, gap in ((0, -1), (0, 1), (1, -1), (1, 1)):
+            with self.subTest(asset=asset, gap=gap):
+                core = LostStartCore(3)
+                core.bal[(1, asset)][0] += gap
+                result, code, _ = core.sweep()
+                self.assertEqual((code, result["status"], len(result["attempts"])), (2, "VIOLATED", 3))
+                self.assertEqual([(d["check"], d["assetId"], d["gap"]) for c in result["checks"] for d in c["drifts"]],
+                                 [("conservation", asset, gap)])
+                self.assertEqual(result["history_start"]["first_seq"], 61)
+                self.assertIn(f"cannot be proven before {self.SINCE}", result["checks"][0]["note"])
+
+    def test_a_leak_and_a_residual_hold_are_found(self):
+        core = LostStartCore(4)
+        real = core.trade
+        def leaking():
+            real()
+            core.bal[(1, 0)][0] -= 1
+        core.trade = leaking
+        self.assertEqual(core.sweep()[1], 2)
+        core = LostStartCore(6)
+        core.place(1, "BUY", 2 * M, 3 * M)
+        del core.live[core.oid - 1]
+        result, code, _ = core.sweep()
+        self.assertEqual((code, {d["check"] for c in result["checks"] for d in c["drifts"]}), (2, {"holds_live"}))
+
+    def test_the_totals_of_a_check_while_trading_can_be_accepted(self):
+        core = LostStartCore(5, accepted=False)
+        result, code, _ = core.sweep()
+        self.assertEqual((code, result["status"], result["judged_by"]), (4, "INDETERMINATE", "position"))
+        self.assertEqual(len(result["attempts"]), 2)      # more attempts cannot change it
+        self.assertEqual((result["history_start"]["totals_seq"], result["history_start"]["proven_from_us"]), (None, None))
+        self.assertIn("the core's totals were not accepted", result["checks"][0]["reason"])
+        self.assertNotIn("at_start", result["per_asset"][0])
+        at = result["judged_at"]["core_journal_seq"]
+        accepted = {r["assetId"]: r["total"] for r in result["per_asset"]}
+        self.assertEqual(accepted, core.totals(at))
+        core.accept(at, accepted)
+        core.move(2, 7, 0, 3 * M)
+        result, code, _ = core.sweep()
+        self.assertEqual((code, result["status"]), (0, "OK"), result["checks"])
+        core.bal[(1, 0)][0] -= 1
+        self.assertEqual(core.sweep()[1], 2)
+
+    def test_totals_offered_beside_a_deposit_are_those_of_the_named_position(self):
+        # a deposit right before every dump: the dump names the position its balances belong to
+        core = LostStartCore(8, accepted=False, deposit_at=range(1, 99))
+        result, code, _ = core.sweep()
+        self.assertEqual((code, len(result["attempts"])), (4, 2))
+        self.assertEqual({r["assetId"]: r["total"] for r in result["per_asset"]},
+                         core.totals(result["judged_at"]["core_journal_seq"]))
+
+    def test_a_history_behind_the_core_is_waited_for(self):
+        core = LostStartCore(9, lag=20)
+        self.assertEqual(core.sweep()[1], 0)
+        self.assertGreater(core.sleeps, 0)
+
+
 def pg_bin():
     """The newest PostgreSQL server binaries (MONEY_CHECK_PG_BIN, or /usr/lib/postgresql/<n>/bin), or None."""
     env = os.environ.get("MONEY_CHECK_PG_BIN")
@@ -1447,6 +1689,39 @@ INSERT INTO money_journal_leg (journal_seq, leg_no, user_id, asset_id, asset_rol
         self.assertEqual((code, check["status"]), (4, "INDETERMINATE"))
         self.assertEqual(funding[3]["totals_unknown_through"], 2)
         self.assertIn("at or below journal seq 2 and no totals of them", check["reason"])
+
+    def test_a_history_begun_above_lost_movements(self):
+        # 1..5 are lost with the database, and the core repository's schema records where the history begins
+        if self.sql("SELECT to_regclass('money_history_start') IS NULL") == "t":
+            self.skipTest("these migrations know no start of the history")
+        self.sql(f"""
+TRUNCATE money_journal, money_journal_leg;
+INSERT INTO money_catalog (genesis_id, asset_count) VALUES (71, 2);
+UPDATE money_journal_pruned SET through_seq = 5, totals_unknown_through = 5, max_before_us = 1;
+INSERT INTO money_history_start (genesis_id, first_seq, first_time_us, reason) VALUES (71, 6, 1700000000000001, 'lost');
+INSERT INTO money_journal (journal_seq, log_position, movement_type, cluster_time_us, user_id, asset_id, amount, balance_after,
+  request_id_high, request_id_low) VALUES (6, 600, 2, 1700000000000001, 1, 0, {5 * M}, {1005 * M}, 0, 6),
+  (7, 700, 3, 1700000060000001, 1, 0, {5 * M}, {1000 * M}, 0, 7);""")
+        judged = lambda: sweep(FakeCore([CLEAN]), funding=lambda: core_expected.funding_from_history(self.dsn, self.psql_bin),
+                               counters_source=HistoryThatBeginsLater.counters)
+        result, code, _ = judged()
+        self.assertEqual(code, 4, json.dumps(result["checks"][0]))
+        self.assertIn("begins at journal seq 6", result["checks"][0]["reason"])
+        self.sql(f"""INSERT INTO money_history_start_totals VALUES (0, {1000 * M}), (1, {10 * M});
+UPDATE money_history_start SET totals_seq = 7, totals_time_us = 1700000060000001, totals_reason = 'accepted', totals_set_at = now()""")
+        result, code, _ = judged()
+        self.assertEqual(code, 0, json.dumps(result["checks"][0]))
+        self.assertIn(f"cannot be proven before {HistoryThatBeginsLater.SINCE}", result["checks"][0]["note"])
+        # up to a position, as while trading runs: the withdrawal at 7 is not in it, the start is
+        moved = set()
+        part = core_expected.funding_from_history(self.dsn, self.psql_bin, window=(6, 6), moved=moved)
+        self.assertEqual((part[0], part[1], part[2], moved), ({0: 5 * M}, {}, 7, set()))
+        self.assertEqual(core_expected.history_start(part)["amounts"], {0: 1000 * M, 1: 10 * M})
+        core_expected.funding_from_history(self.dsn, self.psql_bin, window=(6, 7), moved=moved)
+        self.assertEqual(moved, {0})
+        self.sql("UPDATE money_history_start_totals SET amount = amount + 1 WHERE asset_id = 1")
+        result, code, _ = judged()
+        self.assertEqual((code, [d["gap"] for d in result["checks"][0]["drifts"]]), (2, [-1]))
 
 
 if __name__ == "__main__":
