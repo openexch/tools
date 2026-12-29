@@ -79,7 +79,7 @@ class JournalDecodeTest(unittest.TestCase):
         self.assertEqual([e['journal_seq'] for e in events], [1, 2])
 
     def test_unknown_template_and_foreign_schema_stop_loudly(self):
-        unknown = struct.pack('<HHHH', 8, 9, 4, 2) + bytes(8)   # schema 4 declares no template 9
+        unknown = struct.pack('<HHHH', 8, 9, 4, 3) + bytes(8)   # schema 4 declares no template 9
         with self.assertRaisesRegex(journal_decode.JournalSchemaError, 'unknown journal record'):
             journal_decode.decode_dump([row(unknown, 0)], self.profile)
         for schema_id in (3, 9):   # 3 is the core money journal: never an ME journal record
@@ -92,9 +92,9 @@ class JournalDecodeTest(unittest.TestCase):
         for frame in [trade[:-1], trade + b'\0']:
             with self.assertRaises(journal_decode.JournalSchemaError):
                 journal_decode.decode_dump([row(frame, 0)], self.profile)
-        for version in (1, 3):    # version 1 is the millisecond journal: never read with the version 2 layout
+        for version in (1, 2, 4):    # version 1 is the millisecond journal: never read with the version 3 layout
             bumped = bytearray(trade); bumped[6:8] = version.to_bytes(2, 'little')
-            with self.assertRaisesRegex(journal_decode.JournalSchemaError, f'version {version} is not the pinned version 2'):
+            with self.assertRaisesRegex(journal_decode.JournalSchemaError, f'version {version} is not the pinned version 3'):
                 journal_decode.decode_dump([row(bytes(bumped), 0)], self.profile)
         with self.assertRaisesRegex(journal_decode.JournalSchemaError, 'fragmented'):
             journal_decode.decode_dump([row(trade, 0, fragmented=True)], self.profile)
@@ -157,7 +157,7 @@ class JournalDecodeTest(unittest.TestCase):
 
 # ---------------------------------------------------------------- profile 4 and group support
 
-PINNED_SCHEMA4 = 'e59dcca1bd105f0d1485fb1e81c9b6125f3f415c7ca575bed8637ecca01f0597'   # match 738c837, schema 4 version 2
+PINNED_SCHEMA4 = '3960969cb217438bc61922eb54173666e84f713aeaa5a9135774e64097c37edb'   # match d906ee78, schema 4 version 3
 
 
 def pack_fields(order, fields, values, size):
@@ -199,7 +199,7 @@ class Profile4Test(unittest.TestCase):
         self.assertEqual(hashlib.sha256((SCHEMAS / 'me-journal-schema-4.xml').read_bytes()).hexdigest(), PINNED_SCHEMA4)
         spec = json.loads((SCHEMAS / 'journal-profiles.json').read_text())['profiles']['me-journal-4']
         self.assertEqual((spec['status'], spec['schemas'][0]['sha256']), ('active', PINNED_SCHEMA4))
-        self.assertEqual([self.schema.messages[t].block_length for t in (1, 2, 3, 4, 5)], [109, 62, 153, 44, 39])
+        self.assertEqual([self.schema.messages[t].block_length for t in (1, 2, 3, 4, 5, 6)], [109, 62, 153, 44, 39, 72])
         self.assertEqual((self.schema.messages[4].group.name, self.schema.messages[4].group.block_length), ('releases', 22))
 
     def test_profile4_decodes_a_release_with_two_entries(self):
@@ -285,6 +285,17 @@ class Profile4Test(unittest.TestCase):
                           'max_wire_version': 13, 'decision': 'FRESH'})
 
 
+    def test_a_market_added_while_running_is_one_record_of_the_journal(self):
+        added = encode(self.schema, 6, {'journalSeq': 8, 'meEpoch': 3, 'egressSeq': 71, 'configVersion': 2, 'marketId': 6,
+                                        'symbol': 'ETH-USD', 'minPrice': 1, 'maxPrice': 900, 'tickSize': 5})
+        self.assertEqual(len(added), 80)
+        event = journal_decode.decode_dump([row(added, 0)], self.profile)[0]
+        self.assertEqual({k: event[k] for k in ('type', 'journal_seq', 'me_epoch', 'config_version', 'market', 'symbol',
+                                                'min_price', 'max_price', 'tick_size')},
+                         {'type': 'market_added', 'journal_seq': 8, 'me_epoch': 3, 'config_version': 2, 'market': 6,
+                          'symbol': 'ETH-USD', 'min_price': 1, 'max_price': 900, 'tick_size': 5})
+
+
 class TimestampMappingTest(unittest.TestCase):
     """Records 1-3 of the active profile carry the ME cluster time ``cluster_time_us`` (clusterTimeUs, epoch microseconds;
     the A05 latency table's first-apply clock). RED 6380b01: KeyError 'timestamp' (the profile mapped no time)."""
@@ -298,10 +309,10 @@ class TimestampMappingTest(unittest.TestCase):
         events = journal_decode.decode_dump([row(f, 64 * i) for i, f in enumerate(frames)], profile)
         self.assertEqual([e['cluster_time_us'] for e in events], [1793697000101001, 1793697000102002, 1793697000103003])
 
-    def test_release_and_engine_config_stay_without_cluster_time(self):
+    def test_release_engine_config_and_market_added_stay_without_cluster_time(self):
         spec = json.loads((SCHEMAS / 'journal-profiles.json').read_text())['profiles']['me-journal-4']
         mapped = {r['template_id']: r['fields'].get('cluster_time_us') for r in spec['records']}
-        self.assertEqual(mapped, {1: 'clusterTimeUs', 2: 'clusterTimeUs', 3: 'clusterTimeUs', 4: None, 5: None})
+        self.assertEqual(mapped, {1: 'clusterTimeUs', 2: 'clusterTimeUs', 3: 'clusterTimeUs', 4: None, 5: None, 6: None})
 
 
 if __name__ == '__main__':

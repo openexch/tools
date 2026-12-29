@@ -187,8 +187,9 @@ class NightlyPinTest(unittest.TestCase):
         to a new wire with its cut in one change."""
         here = Path(self.nightly.__file__).parent
         versions = {n: self.nightly.plan_money_schema(json.loads((here / n).read_text()))
-                    for n in ('nightly-cut.json', 'nightly-cut-embedded.json', 'nightly-cut-external.json')}
-        self.assertEqual(set(versions.values()), {12}, versions)
+                    for n in ('nightly-cut.json', 'nightly-cut-embedded.json', 'nightly-cut-external.json', 'confirmation-cut.json')}
+        # the cut's own number, which K6 holds to the pinned core commit: raising it moves the plans in the same change
+        self.assertEqual(set(versions.values()), {release_cut.GENESIS_RECORD['core']['maxWireVersion']}, versions)
         with self.assertRaisesRegex(Violation, 'names no money_schema_version'):
             self.nightly.plan_money_schema({'entries': []})
         with self.assertRaisesRegex(Violation, 'names no money_schema_version'):

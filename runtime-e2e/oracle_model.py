@@ -23,7 +23,7 @@ is an exact int in 1e-8 units. Keys (all required unless marked optional):
   core_events      [{"seq","order","kind","status","filled","quantity","hold_remaining", ...}]  OrderEvent tap (orders channel)
   admission        [{"market","state","reason","log_position"}]                     AdmissionState tap (control)
   dispatch_tap     [{"seq","id_high","id_low","kind","order","user","old_leg","market","price","quantity","budget","at_us"}]
-  me_journal       normalized events from journal_decode (type trade|terminal|outcome|release|engine_config)
+  me_journal       normalized events from journal_decode (type trade|terminal|outcome|release|engine_config|market_added)
   me_journal_seq   true when the ME journal profile carries journalSeq/meEpoch (schema 4), else false
   me_open_legs     [{"leg","order", "user" (optional)}]                             ME OpenOrdersSnapshot (27)
 

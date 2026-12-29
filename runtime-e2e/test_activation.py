@@ -75,7 +75,7 @@ class ActJudgeTest(unittest.TestCase):
                       activation.judge_a3(dict(obs, driver={'exit': 1, 'out': 'last reason 40 FEED_HALTED'}))['reasons'])
 
     def test_xa4_record_5_equal_except_member_local_fields(self):
-        r5 = {'journal_seq': 1, 'me_epoch': 7, 'behavior_version': 2, 'max_wire_version': 13, 'source': 'me0', 'recording': 0,
+        r5 = {'journal_seq': 1, 'me_epoch': 7, 'behavior_version': 2, 'max_wire_version': 15, 'source': 'me0', 'recording': 0,
               'position': 96}
         obs = {'record5': {'me0': r5, 'me1': dict(r5, source='me1'), 'me2': dict(r5, source='me2', recording=3)},
                'ae_catch_up': {'caught_up': True}, 'late_ready': {'me2': True, 'ae2': True}}
@@ -99,9 +99,9 @@ class JournalRecordsTest(unittest.TestCase):
     def test_record_5_is_read_through_the_pinned_schema_version(self):
         f = types.SimpleNamespace(journal_dump=lambda m: T.record5(T.GID, source=m).splitlines())
         out, counts = activation._journal_records(f, ['me0', 'me1'])
-        self.assertEqual((out['me0']['max_wire_version'], out['me0']['behavior_version'], counts), (13, 2, {'me0': 1, 'me1': 1}))
+        self.assertEqual((out['me0']['max_wire_version'], out['me0']['behavior_version'], counts), (15, 2, {'me0': 1, 'me1': 1}))
         old = types.SimpleNamespace(journal_dump=lambda m: T.record5(T.GID, source=m, schema_version=1).splitlines())
-        with self.assertRaisesRegex(Inconclusive, 'ME record 5 on me0: schema 4 version 1 is not the pinned version 2'):
+        with self.assertRaisesRegex(Inconclusive, 'ME record 5 on me0: schema 4 version 1 is not the pinned version 3'):
             activation._journal_records(old, ['me0'])
 
 

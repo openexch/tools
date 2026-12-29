@@ -26,9 +26,10 @@ refuses, 0 when none does. The rules:
   K5  a retired artifact (core-bridge or assets-bridge, oms-app, match-gateway) in a core-topology manifest, as a product
       artifact, a staged file or a process; the cut's ``tools`` block is the one place the core-bridge jar may appear, as
       the CoreDump command-line tool (``money-check``), which no fixture slot or nightly entry ever runs
-  K6  a genesis block that does not state the genesis record (GENESIS_RECORD: ME configVersion 1, behaviour 2, maxWireVersion 13;
-      core configVersions [1], behaviour 4, maxWireVersion 12) explicitly, with these values and types, two genesisId values,
-      or a constant genesisId in a product kind
+  K6  a genesis block that does not state the genesis record (GENESIS_RECORD: ME configVersion 1, behaviour 2, maxWireVersion 15;
+      core configVersions [1], behaviour 5, maxWireVersion 15) explicitly, with these values and types, two genesisId values,
+      or a constant genesisId in a product kind; at cut time also a record that is not the behaviour and the wire the
+      pinned match and core commits state in their interfaces.json
   K7  a driver profile value other than external or embedded, or a prod profile with an embedded process
   K8  a substrate block whose Aeron versions differ
   K9  an unknown key, a missing required key, a short sha (a per-member artifact key is unknown by design)
@@ -46,7 +47,8 @@ Environment (no machine defaults; a path that is needed and unset stops with a m
   CUT_TOOLS_REPO  the tools git work tree the probe sources are read from (default: the checkout this file lives in)
   CUT_CT_REPO     the cluster-tools git work tree the T1 driver sources are read from
   CUT_CORE_REPO, CUT_MATCH_REPO, CUT_GATEWAY_REPO
-                  the core, match and gateway git work trees the schema id registry is read from (K12, cut manifests only)
+                  the core, match and gateway git work trees the schema id registry is read from (K12) and the engines' interfaces.json
+                  (K6), cut manifests only
 """
 import argparse
 import hashlib
@@ -151,10 +153,15 @@ GENESIS_KEYS = {'me', 'core', 'order'}
 ME_GENESIS_KEYS = {'configVersion', 'behaviorVersion', 'commandLedgerCapacity', 'maxWireVersion', 'genesisId'}
 CORE_GENESIS_KEYS = {'configVersions', 'behaviorVersion', 'maxWireVersion', 'genesisId'}
 # The genesis record each cluster takes, every value explicit in the cut's genesis block (K6; a missing key is K9 too): the
-# ME records EngineConfig 1 at behaviour 2 and wire ceiling 13 (order schema 13); the core ADOPTs one CoreConfig,
-# configVersion 1 at behaviour 4 and wire ceiling 12 (money schema 12). A value of another type (true for 1) is refused.
-GENESIS_RECORD = {'me': {'configVersion': 1, 'behaviorVersion': 2, 'maxWireVersion': 13},
-                  'core': {'configVersions': [1], 'behaviorVersion': 4, 'maxWireVersion': 12}}
+# ME records EngineConfig 1 at behaviour 2 and wire ceiling 15 (order schema 15); the core ADOPTs one CoreConfig,
+# configVersion 1 at behaviour 5 and wire ceiling 15 (money schema 15). A value of another type (true for 1) is refused.
+GENESIS_RECORD = {'me': {'configVersion': 1, 'behaviorVersion': 2, 'maxWireVersion': 15},
+                  'core': {'configVersions': [1], 'behaviorVersion': 5, 'maxWireVersion': 15}}
+# Where the pinned engine commits state the same numbers: interfaces.json, the file their package manifests are written from.
+ENGINE_INTERFACES = {'me': ('match', {'behaviorVersion': 'match-behaviour', 'maxWireVersion': 'order-wire'}),
+                     'core': ('core', {'behaviorVersion': 'core-behaviour', 'maxWireVersion': 'money-wire'})}
+INTERFACES_JSON = 'interfaces.json'
+ME_JOURNAL_SOURCE = 'match-common/src/main/resources/sbe/me-journal-schema.xml'
 PER_GENESIS = 'per-genesis'
 PROFILE_NAMES = {'prod', 'dev'}
 BUILD_RECORD_KEYS = {'path', 'sha256'}
@@ -451,6 +458,36 @@ def _schema_ids_k12(f, m):
         groups = sorted(copies.items(), key=lambda kv: (-len(kv[1]), kv[1]))
         f.add('K12', f'{SBE_SCHEMA_IDS} is not byte-identical across the pinned repos: '
                      + '; '.join(f'{", ".join(names)} sha256 {digest[:12]}' for digest, names in groups))
+
+
+def _engine_interfaces_k6(f, m):
+    """K6: GENESIS_RECORD is what the pinned engine commits state, so a raised behaviour or schema cannot leave it stale."""
+    repos = m.get('repos') if isinstance(m.get('repos'), dict) else {}
+    for scope, (repo, names) in ENGINE_INTERFACES.items():
+        name = layout(m.get('schema'))['repo'] if repo == 'core' else repo
+        commit = repos.get(name)
+        if not (isinstance(commit, str) and HEX40.fullmatch(commit)):
+            continue                                  # K9 refuses the commit itself
+        try:
+            blob = git_blob(repo, commit, INTERFACES_JSON)
+            requires = json.loads(blob)['requires'] if blob is not None else None
+            stated = {key: requires[interface] for key, interface in names.items()} if requires is not None else None
+        except (Violation, ValueError, KeyError, TypeError) as e:
+            f.add('K6', f'repos.{name}: {INTERFACES_JSON} not readable: {type(e).__name__} {e}')
+            continue
+        if stated is None:
+            f.add('K6', f'repos.{name}: {INTERFACES_JSON} missing at the pinned commit')
+            continue
+        for key, interface in names.items():
+            want = GENESIS_RECORD[scope][key]
+            if not _same_value(stated[key], [want, want]):
+                f.add('K6', f'GENESIS_RECORD.{scope}.{key} is {want}, {name} states {interface} {stated[key]!r} at the '
+                            f'pinned commit: the record is stale')
+    commit = repos.get('match')
+    if isinstance(commit, str) and HEX40.fullmatch(commit) and \
+            git_blob('match', commit, ME_JOURNAL_SOURCE) != ME_JOURNAL_SCHEMA.read_bytes():
+        f.add('K6', f'repos.match: the ME journal schema at the pinned commit is not schemas/{ME_JOURNAL_SCHEMA.name}: the '
+                    f'harness cannot read its journal')
 
 
 AERON_VERSION_CLASS = 'io/aeron/AeronVersion.class'
@@ -1096,6 +1133,7 @@ def check(manifest, cut=None, cls=None, rules=RULES, cut_sha256=None):
     if isinstance(manifest, dict) and manifest.get('schema') in SCHEMAS:
         f = check_cut(manifest, rules, cls)
         _schema_ids_k12(f, manifest)              # cut time only: a fixture check re-reads the cut, not the repos
+        _engine_interfaces_k6(f, manifest)
         return f
     if cut is None:
         f = Findings(rules)
@@ -1519,7 +1557,7 @@ def precheck(roots, pg_rows=None, aeron_dirs=()):
 
 ADMIN_RESULTS = {0: 'ACCEPTED', 1: 'DUPLICATE', 2: 'REJECTED', 3: 'ADOPTED', 4: 'STALE'}
 CONFIG_OK = {'ACCEPTED', 'DUPLICATE', 'ADOPTED'}
-# The genesis record: every genesis run takes one CoreConfig, configVersion 1 ADOPTed at behaviour 4 (the only behaviour
+# The genesis record: every genesis run takes one CoreConfig, configVersion 1 ADOPTed at behaviour 5 (the only behaviour
 # the core runs; cluster-tools ct-genesis and ItCoreDriver send it). A later version is never a genesis invariant.
 GENESIS_LADDER = (1,)
 ME_JOURNAL_SCHEMA = Path(__file__).resolve().parent / 'schemas' / 'me-journal-schema-4.xml'
@@ -1527,7 +1565,7 @@ SOURCES = {'me_genesis_id': 'ME journal record 5 (JournalProbe dump)',
            'core_genesis_id': 'AE log recordings, CoreConfig frames (release_cut.genesis_reader)',
            'core_bound_epoch': 'money-dump meEpoch (CoreProbe)'}
 STATUS_ORDER = ['OK', 'INCOMPLETE', 'ABORTED', 'REFUSED']
-DOWNGRADE_BOUNDARY = ('after this record no ME behaviour other than 2, no core behaviour other than 4, no pre-cut jar, no older core jar and no tag member may run on this state; '
+DOWNGRADE_BOUNDARY = ('after this record no ME behaviour other than 2, no core behaviour other than 5, no pre-cut jar, no older core jar and no tag member may run on this state; '
                       'row 04 refused by measurement, rows 02, 11, 41, 52 unsupported, not measured, '
                       'guarded (test_release_cut GuardedRowRedTest, AuditTest.test_guarded_rows_name_the_foreign_member)')
 
@@ -1609,7 +1647,7 @@ INVARIANTS = (('me', 'record5', 'behavior_version'), ('me', 'record5', 'max_wire
 
 def check_record_set(records):
     """Activation step 7: a genesisId that repeats across genesis runs is a refused record; the invariant fields
-    (behaviour 2, maxWireVersion 13, journalSeq 1 FRESH, the genesis CoreConfig 1 acceptance, the gate transition) are equal.
+    (behaviour 2, maxWireVersion 15, journalSeq 1 FRESH, the genesis CoreConfig 1 acceptance, the gate transition) are equal.
     A CoreConfig past the genesis record stays out of the comparison."""
     seen, out = {}, []
     records = [r for r in records if r.get('record_kind', 'final') == 'final']
@@ -1759,10 +1797,10 @@ def activation_record(run_dir, journal_schema=None, state_root=None, audit=None,
         me['record5'] = {k: first[k] for k in ('journal_seq', 'behavior_version', 'ledger_capacity', 'max_wire_version', 'decision')}
         want_capacity = genesis.get('ledger_capacity')
         for member, r in sorted(record5.items()):
-            if r['behavior_version'] != 2:
-                rec.say('REFUSED', f'ME record 5 on {member}: behaviorVersion {r["behavior_version"]}, the activation needs 2')
-            if r['max_wire_version'] != 13:
-                rec.say('REFUSED', f'ME record 5 on {member}: maxWireVersion {r["max_wire_version"]}, the activation needs 13')
+            for field, key in (('behavior_version', 'behaviorVersion'), ('max_wire_version', 'maxWireVersion')):
+                want = GENESIS_RECORD['me'][key]
+                if r[field] != want:
+                    rec.say('REFUSED', f'ME record 5 on {member}: {key} {r[field]}, the activation needs {want}')
             if r['journal_seq'] != 1 or r['decision'] != 'FRESH':
                 rec.say('REFUSED', f'ME record 5 on {member}: journalSeq {r["journal_seq"]} decision {r["decision"]}, want 1 FRESH')
             if want_capacity is not None and r['ledger_capacity'] != want_capacity:

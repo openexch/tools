@@ -647,7 +647,7 @@ GATEWAY_KINDS = {
 }
 # The control kinds of the five drills: ``control`` names the scenario whose line must fail, ``control_text`` overrides
 # the scenario's text (gateway_drills.CONTROL_TEXT) and ``drill`` sets drill sizes (gateway_drills.SETTINGS names). The
-# core runs behaviour 4 only (its genesis CoreConfig), so no kind sets a core behaviour.
+# core runs behaviour 5 only (its genesis CoreConfig), so no kind sets a core behaviour.
 #   gw-freshkey(-ext)          gateway-kill-restart: gw0 mints a fresh request id per attempt (GW_NC_FRESH_KEY)
 #   gw-slow-ceiling16m         stream-slow-consumer: the egress ceiling left at the core's 16 MiB; the drill's own line
 #                              closed_at_ceiling (added on every kind that lowers the ceiling) fails on its text: the

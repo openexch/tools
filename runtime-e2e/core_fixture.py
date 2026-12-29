@@ -1537,7 +1537,7 @@ except Exception as e:print(json.dumps({'status':0,'error':str(e)}))
             raise Inconclusive('the core genesis binds the ME epoch through a bridge; both bridge slots are empty')
 
     def core_genesis(self, plan):
-        """Step 7: the genesis CoreConfig 1 ADOPTed at behaviour 4 (the pinned ItCoreDriver), OPEN GLOBAL retried until the
+        """Step 7: the genesis CoreConfig 1 ADOPTed at behaviour 5 (the pinned ItCoreDriver), OPEN GLOBAL retried until the
         bridge binds the epoch. users = 0: no fire-and-forget deposits (T1C:269-281); the oracle-grade funding is step 9."""
         self._driver('t1_core_driver', 'ItCoreDriver', 'genesis', PROBE_AERON_DIR, self._ingress('ae'),
                      self.genesis_id(self.life('core')), plan.get('ledger_capacity', 100_000), 0, 'via-bridge')
