@@ -116,6 +116,9 @@ class World:
             p = self.put('harness/' + key, b'old probe ' + key.encode())
             harness[key] = {'path': str(p), 'sha256': h(p.read_bytes()), 'kind': 'harness', 'driver_mode': 'external'}
         self.ct_lock = None
+        self.interfaces = {'match': {'match-behaviour': [2, 2], 'order-wire': [15, 15]},       # K6: what the engines state
+                           'core': {'core-behaviour': [5, 5], 'money-wire': [15, 15]}}
+        self.me_journal = release_cut.ME_JOURNAL_SCHEMA.read_bytes()
         self.registry = {k: REGISTRY for k in release_cut.SBE_SCHEMA_ID_REPOS}     # K12: one copy per registry repo
         patches = []
         if lay.get('aeron_patches'):
@@ -133,9 +136,9 @@ class World:
                                       'derivation': 'rebuild-equal', 'tree_dirty': False}, 'sbe': '1.40.1',
                           **({'aeron_patches': patches} if patches else {})},
             'artifacts': art, 'harness': harness,
-            'genesis': {'me': {'configVersion': 1, 'behaviorVersion': 2, 'commandLedgerCapacity': 100000, 'maxWireVersion': 13,
+            'genesis': {'me': {'configVersion': 1, 'behaviorVersion': 2, 'commandLedgerCapacity': 100000, 'maxWireVersion': 15,
                                'genesisId': 'per-genesis'},
-                        'core': {'configVersions': [1], 'behaviorVersion': 4, 'maxWireVersion': 12,
+                        'core': {'configVersions': [1], 'behaviorVersion': 5, 'maxWireVersion': 15,
                                  'genesisId': 'per-genesis'}, 'order': ['me', 'bridges', 'core']},
             'driver_profiles': {'prod': {p: 'external' for p in release_cut.PROCESSES},
                                 'dev': {**{p: 'embedded' for p in ('me', 'ae', 'projector')}, 'forwarder': 'external',
@@ -162,6 +165,12 @@ class World:
         if rel == release_cut.SBE_SCHEMA_IDS:
             key = release_cut.layout(self.m['schema'])['repo'] if repo == 'core' else repo
             return self.registry.get(repo) if commit == self.m['repos'].get(key) else None
+        if rel == release_cut.INTERFACES_JSON:
+            key = release_cut.layout(self.m['schema'])['repo'] if repo == 'core' else repo
+            stated = self.interfaces.get(repo) if commit == self.m['repos'].get(key) else None
+            return None if stated is None else json.dumps({'requires': stated}).encode()
+        if repo == 'match' and rel == release_cut.ME_JOURNAL_SOURCE:
+            return self.me_journal if commit == self.m['repos'].get('match') else None
         if repo == 'cluster-tools' and rel == release_cut.CT_LOCK:
             return self.ct_lock if commit == want else None
         if name is None or commit != want:
@@ -462,18 +471,38 @@ class RuleRedTest(CheckerBase):
     def test_k6_every_genesis_record_value_is_explicit(self):
         """Strict: the core behaviour, the core and ME wire ceilings and the core's one CoreConfig are stated in the cut,
         never defaulted. A missing key is refused by name (K9 for the key, K6 for the record value)."""
-        for scope, key, want in (('core', 'behaviorVersion', 4), ('core', 'maxWireVersion', 12), ('core', 'configVersions', [1]),
-                                 ('me', 'maxWireVersion', 13), ('me', 'behaviorVersion', 2), ('me', 'configVersion', 1)):
+        for scope, key, want in (('core', 'behaviorVersion', 5), ('core', 'maxWireVersion', 15), ('core', 'configVersions', [1]),
+                                 ('me', 'maxWireVersion', 15), ('me', 'behaviorVersion', 2), ('me', 'configVersion', 1)):
             m = copy.deepcopy(self.w.m); del m['genesis'][scope][key]
             with self.subTest(scope=scope, key=key):
                 found = self.check(m)
                 self.assertIn(('K6', f'genesis.{scope}.{key} is missing: it must be {want!r}'), found.items)
                 self.assertIn(('K9', f'genesis.{scope}: missing key(s) {key}'), found.items)
-        self.assertEqual(release_cut.GENESIS_RECORD, {'me': {'configVersion': 1, 'behaviorVersion': 2, 'maxWireVersion': 13},
-                                                      'core': {'configVersions': [1], 'behaviorVersion': 4,
-                                                               'maxWireVersion': 12}})
-        m = copy.deepcopy(self.w.m); m['genesis']['core']['behaviorVersion'] = 3
-        self.assertIn(('K6', 'genesis.core.behaviorVersion must be 4, got 3'), self.check(m).items)
+        self.assertEqual(release_cut.GENESIS_RECORD, {'me': {'configVersion': 1, 'behaviorVersion': 2, 'maxWireVersion': 15},
+                                                      'core': {'configVersions': [1], 'behaviorVersion': 5,
+                                                               'maxWireVersion': 15}})
+        m = copy.deepcopy(self.w.m); m['genesis']['core']['behaviorVersion'] = 4
+        self.assertIn(('K6', 'genesis.core.behaviorVersion must be 5, got 4'), self.check(m).items)
+
+    def test_k6_the_record_is_what_the_pinned_engines_state(self):
+        """An engine commit that raises its behaviour or its wire makes the record stale: refused by name at cut time."""
+        for repo, name, stated, text in (
+                ('core', 'core-behaviour', [6, 6], 'GENESIS_RECORD.core.behaviorVersion is 5, core states core-behaviour [6, 6]'),
+                ('core', 'money-wire', [15, 16], 'GENESIS_RECORD.core.maxWireVersion is 15, core states money-wire [15, 16]'),
+                ('match', 'match-behaviour', [3, 3], 'GENESIS_RECORD.me.behaviorVersion is 2, match states match-behaviour [3, 3]'),
+                ('match', 'order-wire', [16, 16], 'GENESIS_RECORD.me.maxWireVersion is 15, match states order-wire [16, 16]')):
+            with self.subTest(name=name), mock.patch.dict(self.w.interfaces[repo], {name: stated}):
+                found = self.refused(copy.deepcopy(self.w.m), {'K6'})
+                self.assertEqual(found.items, [('K6', text + ' at the pinned commit: the record is stale')])
+        with mock.patch.object(self.w, 'me_journal', b'<another version/>'):
+            found = self.refused(copy.deepcopy(self.w.m), {'K6'})
+            self.assertEqual(found.items, [('K6', 'repos.match: the ME journal schema at the pinned commit is not '
+                                                  'schemas/me-journal-schema-4.xml: the harness cannot read its journal')])
+        with mock.patch.dict(self.w.interfaces, {'match': None}):
+            found = self.refused(copy.deepcopy(self.w.m), {'K6'})
+            self.assertEqual(found.items, [('K6', 'repos.match: interfaces.json missing at the pinned commit')])
+        with mock.patch.dict(self.w.interfaces, {'match': {'order-wire': [15, 15]}}):
+            self.refused(copy.deepcopy(self.w.m), {'K6'})
 
     def test_k7_driver_profiles(self):
         m = copy.deepcopy(self.w.m); m['driver_profiles']['prod']['projector'] = 'embedded'
@@ -1181,7 +1210,7 @@ class PrecheckTest(unittest.TestCase):
 ME_JOURNAL = Path(__file__).resolve().parent / 'schemas' / 'me-journal-schema-4.xml'
 
 
-def record5(gid, behavior=2, source='me0', capacity=100000, wire=13, schema_version=2):
+def record5(gid, behavior=2, source='me0', capacity=100000, wire=15, schema_version=3):
     block = struct.pack('<qqqIIIHB', 1, gid, 1472, 1, behavior, capacity, wire, 0)
     frame = struct.pack('<HHHH', len(block), 5, 4, schema_version) + block
     return '\n'.join([json.dumps({'kind': 'recording', 'source': source, 'recording': 0, 'start': 0, 'stop': 96, 'active': True}),
@@ -1267,7 +1296,7 @@ class ActivationRecordTest(unittest.TestCase):
         self.assertEqual(rec['core']['bound_epoch'], GID)
         self.assertEqual(len({rec['sources'][k] for k in ('me_genesis_id', 'core_genesis_id', 'core_bound_epoch')}), 3)
         self.assertEqual(rec['me']['record5'], {'journal_seq': 1, 'behavior_version': 2, 'ledger_capacity': 100000,
-                                                'max_wire_version': 13, 'decision': 'FRESH'})
+                                                'max_wire_version': 15, 'decision': 'FRESH'})
         self.assertEqual(rec['core']['config_sequence'], [[1, 'ADOPTED']])
         self.assertEqual(rec['gate'], [['SUSPENDED', 'GENESIS', 6304], ['OPEN', 'ADMIN', 90912]])
         self.assertEqual(rec['members_up'], {'me': 3, 'ae': 3})
@@ -1292,7 +1321,7 @@ class ActivationRecordTest(unittest.TestCase):
 
     def test_red_9_record_5_of_journal_schema_version_1(self):
         Path(self.d.commands[1]['output']).write_text(record5(GID, schema_version=1))
-        self.refused('ME record 5 on me0: schema 4 version 1 is not the pinned version 2')
+        self.refused('ME record 5 on me0: schema 4 version 1 is not the pinned version 3')
 
     def test_red_4_gate_never_open_admin(self):
         self.d.tap = self.d.tap[:1]; self.d.write()

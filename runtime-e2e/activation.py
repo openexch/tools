@@ -8,7 +8,7 @@ Scenarios (runner.py dispatches every ``core-act-*`` name here), on the ``s17-ac
   core-act-latemember   X-A4  me2 and ae2 join after the genesis and catch up
   core-act-fwdfirst     X-A5  the forwarders start before the ME genesis and wait for the epoch
 
-The core's genesis is one CoreConfig (configVersion 1 ADOPTed at behaviour 4), so a genesis stopped between CoreConfig
+The core's genesis is one CoreConfig (configVersion 1 ADOPTed at behaviour 5), so a genesis stopped between CoreConfig
 records (the former X-A2) does not exist. The cross-version cases (new jars on v0.5.0-beta states, the bridge on an old
 archive) and the rollback to the old line are retired with the clean genesis; they come back as a designed upgrade suite
 after v1.0.0. Every verdict is judged on observed exits, /ready answers, the probes' answers and log lines.
