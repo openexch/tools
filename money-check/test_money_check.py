@@ -46,7 +46,7 @@ class PackageStatement(unittest.TestCase):
     def test_describe_states_the_constants(self):
         self.assertEqual(self.describe(), {
             "provides": {"market-catalog": 1},
-            "requires": {"money-wire": [15, 15], "bridge-cli": [2, 2], "engine-http": [1, 1], "money-read-db": [2, 2]},
+            "requires": {"money-wire": [15, 15], "bridge-cli": [2, 3], "engine-http": [1, 1], "money-read-db": [2, 2]},
             "moneySchemaSha256": core_expected.MONEY_SCHEMA["sha256"],
             "settings": ["MONEY_CHECK_STABLE_RETRIES", "MONEY_CHECK_STABLE_WAIT_MS"],
         })

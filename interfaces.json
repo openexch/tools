@@ -1,6 +1,6 @@
 {
   "requires": {
-    "bridge-cli": [2, 2],
+    "bridge-cli": [2, 3],
     "engine-http": [1, 1],
     "gateway-api": [2, 2],
     "money-read-db": [2, 2],
