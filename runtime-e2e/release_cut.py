@@ -31,7 +31,9 @@ refuses, 0 when none does. The rules:
       or a constant genesisId in a product kind; at cut time also a record that is not the behaviour and the wire the
       pinned match and core commits state in their interfaces.json
   K7  a driver profile value other than external or embedded, or a prod profile with an embedded process
-  K8  a substrate block whose Aeron versions differ
+  K8  a substrate block whose Aeron versions differ; at cut time also a member jar (core, match) that does not carry exactly
+      the consensus module classes of cluster-consensus MEMBER_CONSENSUS, by the sha256 its pinned commit lists: the
+      official Aeron and the copy the members run say the same version
   K9  an unknown key, a missing required key, a short sha (a per-member artifact key is unknown by design)
   K10 two engine jars built against different cluster-kit pins, or a pin other than the substrate's
   K11 (an arm64 sibling manifest, schema ``arm64-sibling/1``, checked against its cut) an artifact whose declared source sha,
@@ -516,6 +518,47 @@ def _aeron_k8(f, artifacts, aeron, schema=SCHEMA):
         elif str(found) != str(want):
             f.add('K8', f'{name}: carries Aeron {found} ({AERON_VERSION_CLASS if name.endswith(".jar") else "version string"}), '
                         f'substrate.aeron.{role} is {want}')
+
+
+# The number of the consensus rules both engines are cut with, and where each engine's repo lists the consensus module
+# classes of a number: lines of ``<number> <sha256> <class file>``. Members of two numbers must never run in one cluster.
+MEMBER_CONSENSUS = 2
+MEMBER_AERON = '.github/scripts/member-aeron.sha256'
+
+
+def _member_aeron_k8(f, m):
+    """K8: each member jar carries the classes of MEMBER_CONSENSUS and no other, and both engines list the same ones."""
+    repos = m.get('repos') if isinstance(m.get('repos'), dict) else {}
+    artifacts = m.get('artifacts') if isinstance(m.get('artifacts'), dict) else {}
+    lay = layout(m.get('schema'))
+    listed = {}
+    for name, key, repo in (('match-cluster.jar', 'match', 'match'), (lay['cluster'], lay['repo'], 'core')):
+        commit, entry = repos.get(key), artifacts.get(name)
+        if not (isinstance(commit, str) and HEX40.fullmatch(commit)) or not isinstance(entry, dict):
+            continue                                  # K9 refuses the commit or the artifact itself
+        try:
+            blob = git_blob(repo, commit, MEMBER_AERON)
+            lines = [line.split() for line in (blob or b'').decode().splitlines() if line.strip() and line[0] != '#']
+            want = {cls: digest for number, digest, cls in lines if int(number) == MEMBER_CONSENSUS}
+        except (Violation, ValueError) as e:
+            f.add('K8', f'repos.{key}: {MEMBER_AERON} not readable: {type(e).__name__} {e}')
+            continue
+        if not want:
+            f.add('K8', f'repos.{key}: {MEMBER_AERON} names no classes of cluster-consensus {MEMBER_CONSENSUS} at the '
+                        f'pinned commit')
+            continue
+        listed[key] = want
+        path = Path(str(entry.get('path', '')))
+        if not path.is_file():
+            continue                                  # K1 refuses the missing file
+        for cls in sorted({cls for _, _, cls in lines}):
+            data = _jar_member(path, cls)
+            found = None if data is None else hashlib.sha256(data).hexdigest()
+            if found != want.get(cls):
+                f.add('K8', f'{name}: {cls} is {found and found[:12]}, cluster-consensus {MEMBER_CONSENSUS} has '
+                            f'{want.get(cls, "none")[:12]}: another Aeron')
+    if len({tuple(sorted(want.items())) for want in listed.values()}) > 1:
+        f.add('K8', f'{MEMBER_AERON}: {" and ".join(listed)} list other classes for cluster-consensus {MEMBER_CONSENSUS}')
 
 
 def load_record(f, ref):
@@ -1134,6 +1177,7 @@ def check(manifest, cut=None, cls=None, rules=RULES, cut_sha256=None):
         f = check_cut(manifest, rules, cls)
         _schema_ids_k12(f, manifest)              # cut time only: a fixture check re-reads the cut, not the repos
         _engine_interfaces_k6(f, manifest)
+        _member_aeron_k8(f, manifest)
         return f
     if cut is None:
         f = Findings(rules)

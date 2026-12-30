@@ -41,8 +41,15 @@ def jar_bytes(members):
     return buf.getvalue()
 
 
-def engine_jar(name, kit=KIT_PIN, schema_text=SCHEMA_TEXT, marker=b'', aeron='1.53.1'):
-    members = {'MANIFEST': b'jar ' + name.encode() + marker}
+# K8: the consensus module classes of the official Aeron (1) and of the copy (2)
+MEMBER_CLASSES = {n: {'io/aeron/cluster/' + c + '.class': b'%d %s' % (n, c.encode()) for c in ('ConsensusModuleAgent', 'Election')}
+                  for n in (1, 2)}
+MEMBER_AERON = b'# test\n' + b''.join(f'{n} {h(data)} {cls}\n'.encode()
+                                      for n, classes in MEMBER_CLASSES.items() for cls, data in classes.items())
+
+
+def engine_jar(name, kit=KIT_PIN, schema_text=SCHEMA_TEXT, marker=b'', aeron='1.53.1', member=MEMBER_CLASSES[2]):
+    members = {'MANIFEST': b'jar ' + name.encode() + marker, **member}
     if aeron is not None:                                  # K8 reads the version the jar carries
         members[release_cut.AERON_VERSION_CLASS] = b'\xca\xfe\x01\x00\x06' + aeron.encode() + b'\x01'
     spec = {**release_cut.product(OLD_SCHEMA), **release_cut.PRODUCT}[name]
@@ -118,6 +125,7 @@ class World:
         self.ct_lock = None
         self.interfaces = {'match': {'match-behaviour': [2, 2], 'order-wire': [15, 15]},       # K6: what the engines state
                            'core': {'core-behaviour': [5, 5], 'money-wire': [15, 15]}}
+        self.member_aeron = {'match': MEMBER_AERON, 'core': MEMBER_AERON}
         self.me_journal = release_cut.ME_JOURNAL_SCHEMA.read_bytes()
         self.registry = {k: REGISTRY for k in release_cut.SBE_SCHEMA_ID_REPOS}     # K12: one copy per registry repo
         patches = []
@@ -169,6 +177,9 @@ class World:
             key = release_cut.layout(self.m['schema'])['repo'] if repo == 'core' else repo
             stated = self.interfaces.get(repo) if commit == self.m['repos'].get(key) else None
             return None if stated is None else json.dumps({'requires': stated}).encode()
+        if rel == release_cut.MEMBER_AERON:
+            key = release_cut.layout(self.m['schema'])['repo'] if repo == 'core' else repo
+            return self.member_aeron.get(repo) if commit == self.m['repos'].get(key) else None
         if repo == 'match' and rel == release_cut.ME_JOURNAL_SOURCE:
             return self.me_journal if commit == self.m['repos'].get('match') else None
         if repo == 'cluster-tools' and rel == release_cut.CT_LOCK:
@@ -515,6 +526,34 @@ class RuleRedTest(CheckerBase):
     def test_k8_mixed_aeron(self):
         m = copy.deepcopy(self.w.m); m['substrate']['aeron']['ae'] = '1.53.0'   # the older Aeron set
         self.refused(m, {'K8'})
+
+    def test_k8_the_members_carry_the_copy(self):
+        """The version string is the same in both Aerons, so only the class bytes tell them apart."""
+        for name, repo in (('match-cluster.jar', 'match'), (CLUSTER, 'core')):
+            for case, member in (('official', MEMBER_CLASSES[1]), ('none', {}),
+                                 ('mixture', {**MEMBER_CLASSES[2], 'io/aeron/cluster/Election.class': b'other'})):
+                with self.subTest(name=name, case=case), tempfile.TemporaryDirectory() as root:
+                    w = World(root)
+                    data = engine_jar(name, member=member)
+                    p = w.put('artifacts/' + name, data)
+                    w.record[name] = []
+                    w.build(name, repo, SHAS[repo], data, 2, tag='aeron')
+                    w.refresh_record(w.m)
+                    w.m['artifacts'][name] = w.entry(p, SHAS[repo], 'rebuild-equal')
+                    with mock.patch.object(release_cut, 'git_blob', w.blob):
+                        found = self.refused(w.m, {'K8'})
+                    self.assertIn('another Aeron', found.items[0][1])
+
+    def test_k8_the_lists_of_the_engines(self):
+        for case, listed, text in (('missing', None, 'names no classes of cluster-consensus 2'),
+                                   ('without the number', b'1 aa x.class\n', 'names no classes of cluster-consensus 2'),
+                                   ('not a list', b'2 aa\n', 'not readable')):
+            with self.subTest(case=case), mock.patch.dict(self.w.member_aeron, {'core': listed}):
+                found = self.refused(copy.deepcopy(self.w.m), {'K8'})
+                self.assertIn(text, found.items[0][1])
+        with mock.patch.dict(self.w.member_aeron, {'core': MEMBER_AERON + b'2 aa io/aeron/cluster/More.class\n'}):
+            found = self.refused(copy.deepcopy(self.w.m), {'K8'})
+            self.assertTrue(any('list other classes' in text for _, text in found.items), found.items)
 
     def test_k9_unknown_missing_and_short(self):
         for edit in (lambda m: m['substrate'].update(aeron_mixed=True),          # No exception key exists
