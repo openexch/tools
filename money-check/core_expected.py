@@ -116,7 +116,7 @@ MONEY_SCHEMA = {"repo": "openexch/core", "path": "core-common/src/main/resources
 PROVIDES = {"market-catalog": 1}            # judges an installed catalog (money_catalog, CATALOG_COUNTERS)
 REQUIRES = {
     "money-wire": (MONEY_SCHEMA["version"], MONEY_SCHEMA["version"]),   # the order names order-dump prints
-    "bridge-cli": (2, 2),                   # core-bridge.jar dump and order-dump: DUMP_KEYS, ORDER_DUMP_KEYS, ORDER_KEYS
+    "bridge-cli": (2, 3),                   # core-bridge.jar dump and order-dump: DUMP_KEYS, ORDER_DUMP_KEYS, ORDER_KEYS
     "engine-http": (1, 1),                  # the core members' /metrics series: COUNTER_SERIES
     "money-read-db": (2, 2),                # the money projector's money_journal, money_journal_pruned(_totals), money_catalog
 }
