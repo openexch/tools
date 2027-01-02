@@ -183,7 +183,7 @@ func (m *Maker) place(ctx context.Context, side string, center, step oms.Money) 
 	m.seq++
 	req := oms.CreateOrderRequest{
 		UserID: m.Bot, MarketID: m.Params.ID, Side: side, OrderType: "LIMIT",
-		TimeInForce: "GTC", Price: &price, Quantity: m.Params.quantity(qty),
+		TimeInForce: "GTC", Price: &price, Quantity: m.Params.quantity(qty, price),
 	}
 	resp, err := m.Env.Client.CreateOrder(ctx, req)
 	if err != nil {
@@ -302,7 +302,7 @@ func (m *Maker) rebalance(ctx context.Context) {
 	m.seq++
 	resp, err := m.Env.Client.CreateOrder(ctx, oms.CreateOrderRequest{
 		UserID: m.Bot, MarketID: m.Params.ID, Side: side, OrderType: "LIMIT",
-		TimeInForce: "IOC", Price: &price, Quantity: m.Params.quantity(qty),
+		TimeInForce: "IOC", Price: &price, Quantity: m.Params.quantity(qty, price),
 	})
 	if err != nil {
 		m.Env.Stats.Errors.Add(1)

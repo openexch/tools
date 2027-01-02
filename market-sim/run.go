@@ -104,7 +104,7 @@ func newGovernor(cfg *Config, globalOps float64, now func() time.Time) *agents.G
 func newPopulation(cfg *Config, i int, env agents.Env) *agents.Scheduler {
 	m := cfg.Markets[i]
 	params := agents.MarketParams{
-		ID: m.ID, Symbol: m.Symbol, Tick: m.Tick, Lot: m.Lot, MaxQuantity: m.MaxQuantity,
+		ID: m.ID, Symbol: m.Symbol, Tick: m.Tick, Limits: m.Limits(),
 		BandLo: m.BandLo, BandHi: m.BandHi,
 		MinQty: m.MinQty, MaxQty: m.MaxQty,
 		BaseFloat: m.BaseFloat.Float(), BaseAssetID: m.BaseAssetID,
@@ -135,20 +135,24 @@ func newPopulation(cfg *Config, i int, env agents.Env) *agents.Scheduler {
 }
 
 // fallbackWalks answers the random walks of the fallback price source and the
-// band of every market. Markets on the same base asset share one walk, so
-// BTC-USD and BTC-USDT never drift apart.
+// band of every market. Markets of one base asset against a dollar share one
+// walk, so BTC-USD and BTC-USDT never drift apart. A market against anything
+// else has its own: its price is on another scale.
 func fallbackWalks(cfg *Config) ([]refprice.GBMMarket, []refprice.MarketBand) {
 	var walks []refprice.GBMMarket
 	var bands []refprice.MarketBand
 	seen := map[string]bool{}
 	for _, m := range cfg.Markets {
-		base, _ := m.Codes()
-		if !seen[base] {
-			seen[base] = true
-			walks = append(walks, refprice.GBMMarket{Symbol: base, VolPerSec: m.VolPerSec})
+		walk, quote := m.Codes()
+		if !dollars[quote] {
+			walk = m.Symbol
+		}
+		if !seen[walk] {
+			seen[walk] = true
+			walks = append(walks, refprice.GBMMarket{Symbol: walk, VolPerSec: m.VolPerSec})
 		}
 		bands = append(bands, refprice.MarketBand{
-			Symbol: m.Symbol, Walk: base, AnchorStart: m.AnchorStart.Float(),
+			Symbol: m.Symbol, Walk: walk, Steady: m.VolPerSec == steadyVol, AnchorStart: m.AnchorStart.Float(),
 			BandLo: m.BandLo.Float(), BandHi: m.BandHi.Float(), MarginPct: cfg.BandMarginPct,
 		})
 	}
@@ -403,7 +407,7 @@ func run(ctx context.Context, cfg *Config, client *oms.Client, source, binanceUR
 		canary := &health.Canary{
 			Client: client, Router: router, Registry: registry, Bot: cfg.CanaryBot,
 			MarketID: cm.ID, Symbol: cm.Symbol, Tick: cm.Tick,
-			BandLo: cm.BandLo, BandHi: cm.BandHi, Qty: cm.Quantity(cm.MinQty),
+			BandLo: cm.BandLo, BandHi: cm.BandHi, Qty: cm.MinQty, Limits: cm.Limits(),
 		}
 		go canary.Run(ctx)
 

@@ -10,8 +10,9 @@ import (
 )
 
 // MarketSpec carries per-market engine constraints and sim tuning. The engine
-// constraints mirror the core's market config: an installed catalog is refused
-// unless GET /api/v2/markets reports exactly these values (verifyCatalog).
+// constraints are the core's market config: those of an installed catalog are
+// read from GET /api/v2/markets (bindRules), those of the sample table are
+// written here.
 type MarketSpec struct {
 	ID           int
 	Symbol       string // BASE-QUOTE
@@ -22,8 +23,11 @@ type MarketSpec struct {
 	BandLo      oms.Money // the engine's minPrice
 	BandHi      oms.Money // the engine's maxPrice
 	Tick        oms.Money
-	Lot         oms.Money // also the engine's minQuantity
+	Lot         oms.Money
+	MinQuantity oms.Money
 	MaxQuantity oms.Money
+	MinNotional oms.Money // least price times quantity of an order
+	MaxNotional oms.Money
 
 	// AnchorStart is the reference price until the first live price arrives,
 	// and the start of the fallback walk when none does.
@@ -36,12 +40,9 @@ type MarketSpec struct {
 	MaxQty float64
 
 	// Seeder targets per bot.
-	BaseFloat oms.Money // base asset
+	BaseFloat  oms.Money // base asset
+	QuoteFloat oms.Money // quote asset
 }
-
-// Every market refuses an order above this notional. The minimum notional is
-// zero: above zero the core refuses every market sell.
-var maxNotional = oms.MustMoney("9000000")
 
 // Codes answers the base and quote asset codes of the symbol.
 func (m MarketSpec) Codes() (base, quote string) {
@@ -49,14 +50,14 @@ func (m MarketSpec) Codes() (base, quote string) {
 	return base, quote
 }
 
-// Quantity is q as an order quantity this market accepts: whole lots, within
-// the engine's bounds.
-func (m MarketSpec) Quantity(q float64) oms.Money {
-	return oms.QuantityFromFloat(q, m.Lot, m.MaxQuantity)
+// Limits are the bounds of one order of this market.
+func (m MarketSpec) Limits() oms.OrderLimits {
+	return oms.OrderLimits{Lot: m.Lot, MinQuantity: m.MinQuantity, MaxQuantity: m.MaxQuantity,
+		MinNotional: m.MinNotional, MaxNotional: m.MaxNotional}
 }
 
-// DefaultMarkets is the sample table. An installed catalog binds its own
-// market and asset IDs to these symbol-specific trading parameters.
+// DefaultMarkets is the sample table, for an exchange started from the sample
+// genesis document. An installed catalog does not use it.
 func DefaultMarkets() []MarketSpec {
 	btc := MarketSpec{
 		ID: 1, Symbol: "BTC-USD", BaseAssetID: 1, BinanceSym: "btcusdt",
@@ -97,7 +98,12 @@ func DefaultMarkets() []MarketSpec {
 	btcUSDT, ethUSDT := btc, eth
 	btcUSDT.ID, btcUSDT.Symbol, btcUSDT.QuoteAssetID = 6, "BTC-USDT", 6
 	ethUSDT.ID, ethUSDT.Symbol, ethUSDT.QuoteAssetID = 7, "ETH-USDT", 6
-	return []MarketSpec{btc, eth, sol, xrp, doge, btcUSDT, ethUSDT}
+	out := []MarketSpec{btc, eth, sol, xrp, doge, btcUSDT, ethUSDT}
+	for i := range out {
+		out[i].MinQuantity, out[i].MaxNotional = out[i].Lot, oms.MustMoney("9000000")
+		out[i].QuoteFloat = oms.MustMoney("1000000")
+	}
+	return out
 }
 
 // Config is the full sim configuration (populated from flags in main.go).
@@ -110,10 +116,6 @@ type Config struct {
 	BotBase          int64 // first bot userId; population is contiguous from here
 	BotsPerMarket    int   // makers+takers+noise share this pool per market
 	CanaryBot        int64
-
-	// USDFloat is the quote funding target per bot, in its own market's quote
-	// (USD or USDT); the base side is the per-market BaseFloat.
-	USDFloat oms.Money
 
 	// Gateway client settings (flags in main.go).
 	Retry            oms.RetryPolicy
@@ -141,7 +143,6 @@ func DefaultConfig() Config {
 		BotsPerMarket: 10,
 		CanaryBot:     900999,
 
-		USDFloat:      oms.MustMoney("1000000"),
 		BandMarginPct: 15,
 	}
 }

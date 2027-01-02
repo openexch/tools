@@ -228,7 +228,7 @@ func (d *Depth) place(ctx context.Context, center, step oms.Money, off int) bool
 	d.seq++
 	resp, err := d.Env.Client.CreateOrder(ctx, oms.CreateOrderRequest{
 		UserID: d.Bot, MarketID: d.Params.ID, Side: d.Side, OrderType: "LIMIT",
-		TimeInForce: "GTC", Price: &price, Quantity: d.Params.quantity(qty),
+		TimeInForce: "GTC", Price: &price, Quantity: d.Params.quantity(qty, price),
 	})
 	if err != nil {
 		d.Env.Stats.Errors.Add(1)

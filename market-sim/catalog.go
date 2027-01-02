@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -10,13 +11,42 @@ import (
 	"github.com/openexch/tools/market-sim/oms"
 )
 
-// Bind the simulator tuning by symbol only. Neither market IDs nor asset
-// IDs can be inferred from the sample catalog or the order of the rows.
-func (c *Config) installCatalog(rows string) error {
-	templates := map[string]MarketSpec{}
-	for _, m := range DefaultMarkets() {
-		templates[m.Symbol] = m
+// Everything the simulator trades with on an installed catalog comes from the
+// installation: the markets and their asset IDs from -markets, the funding
+// from -faucet-max, the trading rules from the gateway. It has no table of
+// markets, so it trades whatever market it is given.
+
+// dollars are the quote assets worth one dollar. Binance has its prices in
+// USDT, and a pair of two of them stands still.
+var dollars = map[string]bool{"USD": true, "USDT": true, "USDC": true}
+
+const (
+	usualVol = 0.00015 // VolPerSec of a market, about that of the large coins
+	// steadyVol is VolPerSec of a pair of two dollars.
+	steadyVol = 0.000001
+
+	// A bot's orders are this share of its base float: at most one in 25, the
+	// usual smallest one in 12,500.
+	largestShare  = 25
+	smallestShare = 12500
+)
+
+// binanceSymbol is the Binance stream of a pair, "" for one that has none. A
+// pair Binance does not list delivers nothing.
+func binanceSymbol(base, quote string) string {
+	if dollars[quote] {
+		quote = "USDT"
 	}
+	if base == quote || base == "USD" {
+		return ""
+	}
+	return strings.ToLower(base + quote)
+}
+
+// installCatalog reads the market and asset IDs of an installation. Neither
+// can be inferred from the sample table or the order of the rows.
+func (c *Config) installCatalog(rows string) error {
+	symbols := map[string]bool{}
 	used := map[int]bool{}
 	// Markets may share an asset, so an asset code and its ID must agree in
 	// both directions over all rows.
@@ -42,18 +72,22 @@ func (c *Config) installCatalog(rows string) error {
 		if len(f) != 4 {
 			return errors.New("catalog entries must be marketId:SYMBOL:baseId:quoteId")
 		}
-		m, ok := templates[f[1]]
-		if !ok {
-			return fmt.Errorf("unsupported or repeated simulator market %q", f[1])
+		m := MarketSpec{Symbol: f[1], VolPerSec: usualVol}
+		base, quote := m.Codes()
+		if base == "" || quote == "" || base == quote || strings.Contains(quote, "-") || symbols[f[1]] {
+			return fmt.Errorf("invalid or repeated market %q", f[1])
 		}
-		delete(templates, f[1])
+		symbols[f[1]] = true
+		if dollars[base] && dollars[quote] {
+			m.VolPerSec = steadyVol
+		}
+		m.BinanceSym = binanceSymbol(base, quote)
 		id, err := strconv.Atoi(f[0])
 		if err != nil || strconv.Itoa(id) != f[0] || id < 1 || id > 64 || used[id] {
 			return fmt.Errorf("invalid or repeated market ID %q", f[0])
 		}
 		used[id] = true
 		m.ID = id
-		base, quote := m.Codes()
 		if m.BaseAssetID, err = bind(base, f[2]); err != nil {
 			return err
 		}
@@ -68,46 +102,45 @@ func (c *Config) installCatalog(rows string) error {
 	return nil
 }
 
-// assetFloats is the normal bot's funding target of every distinct asset the
-// selected markets use.
-func (c *Config) assetFloats() map[int]oms.Money {
-	out := map[int]oms.Money{}
-	for _, m := range c.Markets {
-		out[m.BaseAssetID] = m.BaseFloat
-		out[m.QuoteAssetID] = c.USDFloat
-	}
-	return out
-}
-
-// The installed profile funds one normal bot float per request. The
-// larger depth targets are still chunked and paced by the seeder.
-func (c *Config) checkCatalogCaps() error {
-	want := c.assetFloats()
-	if len(c.FaucetMax) != len(want) {
-		return fmt.Errorf("expected one simulator limit for each of the %d installed assets, got %d", len(want), len(c.FaucetMax))
-	}
-	for id, limit := range want {
-		if c.FaucetMax[id] != limit {
-			return fmt.Errorf("the simulator limit of asset %d must be %s", id, limit)
+// fundFromCaps takes each asset's per-deposit limit as the funding target of a
+// normal bot, so a target is one request. The larger depth targets are still
+// chunked and paced by the seeder. The sizes of the orders follow from it.
+func (c *Config) fundFromCaps() error {
+	traded := map[int]bool{}
+	for i := range c.Markets {
+		m := &c.Markets[i]
+		traded[m.BaseAssetID], traded[m.QuoteAssetID] = true, true
+		m.BaseFloat, m.QuoteFloat = c.FaucetMax[m.BaseAssetID], c.FaucetMax[m.QuoteAssetID]
+		if m.BaseFloat <= 0 || m.QuoteFloat <= 0 {
+			return fmt.Errorf("%s needs a simulator limit for each of its assets, %d and %d", m.Symbol, m.BaseAssetID, m.QuoteAssetID)
 		}
+		m.MaxQty = m.BaseFloat.Float() / largestShare
+		m.MinQty = m.BaseFloat.Float() / smallestShare
+	}
+	if len(c.FaucetMax) != len(traded) {
+		return fmt.Errorf("expected one simulator limit for each of the %d traded assets, got %d", len(traded), len(c.FaucetMax))
 	}
 	return nil
 }
 
-// verifyCatalog checks the simulator's own markets in the gateway snapshot:
-// every field that GET /api/v2/markets reports for them must equal the
-// simulator's table. The gateway may list more markets and assets, a market
-// can be added while the exchange runs; they are not traded and not compared.
-// An ID, code or symbol listed twice is refused in any row.
-func (c *Config) verifyCatalog(got oms.MarketCatalog) error {
-	own := c.assetFloats()
+// bindRules checks the simulator's own markets in the gateway snapshot and
+// takes their trading rules from it. A rule that differs from the one of an
+// earlier pass is refused: the agents trade by the first. The gateway may list
+// more markets and assets, a market can be added while the exchange runs; they
+// are not traded and not checked. An ID, code or symbol listed twice is
+// refused in any row.
+func (c *Config) bindRules(got oms.MarketCatalog) error {
+	own := map[int]bool{}
+	for _, m := range c.Markets {
+		own[m.BaseAssetID], own[m.QuoteAssetID] = true, true
+	}
 	assets := map[oms.ID]string{}
 	codes := map[string]bool{}
 	for _, a := range got.Assets {
 		if a.AssetID == nil || a.Code == "" || assets[*a.AssetID] != "" || codes[a.Code] {
 			return errors.New("gateway reports an invalid or repeated asset")
 		}
-		if _, traded := own[int(*a.AssetID)]; traded && a.Scale != 8 {
+		if own[int(*a.AssetID)] && a.Scale != 8 {
 			return fmt.Errorf("asset %s has unsupported scale %d", a.Code, a.Scale)
 		}
 		codes[a.Code] = true
@@ -125,7 +158,8 @@ func (c *Config) verifyCatalog(got oms.MarketCatalog) error {
 		symbols[row.Symbol] = true
 		markets[row.MarketID] = row
 	}
-	for _, m := range c.Markets {
+	bound := make([]MarketSpec, len(c.Markets))
+	for i, m := range c.Markets {
 		r, ok := markets[oms.ID(m.ID)]
 		base, quote := m.Codes()
 		switch {
@@ -134,12 +168,24 @@ func (c *Config) verifyCatalog(got oms.MarketCatalog) error {
 		case r.BaseAssetID == nil || *r.BaseAssetID != oms.ID(m.BaseAssetID) || r.BaseAsset != base || assets[*r.BaseAssetID] != base,
 			r.QuoteAssetID == nil || *r.QuoteAssetID != oms.ID(m.QuoteAssetID) || r.QuoteAsset != quote || assets[*r.QuoteAssetID] != quote:
 			return fmt.Errorf("%s asset bindings differ from the installed catalog", m.Symbol)
-		case r.TickSize != m.Tick || r.LotSize != m.Lot || r.MinPrice != m.BandLo || r.MaxPrice != m.BandHi:
-			return fmt.Errorf("%s has unsupported tick, lot or price bounds", m.Symbol)
-		case r.MinQuantity != m.Lot || r.MaxQuantity != m.MaxQuantity ||
-			r.MinNotional == nil || *r.MinNotional != 0 || r.MaxNotional != maxNotional:
-			return fmt.Errorf("%s has unsupported quantity or notional bounds", m.Symbol)
+		case r.TickSize <= 0 || r.LotSize <= 0 || r.MinPrice <= 0 || r.MaxPrice <= r.MinPrice,
+			r.MinQuantity <= 0 || r.MaxQuantity < r.MinQuantity || r.MinNotional == nil || r.MaxNotional <= 0 || *r.MinNotional > r.MaxNotional:
+			return fmt.Errorf("%s has incomplete trading rules at the gateway", m.Symbol)
 		}
+		n := m
+		n.Tick, n.Lot, n.BandLo, n.BandHi = r.TickSize, r.LotSize, r.MinPrice, r.MaxPrice
+		n.MinQuantity, n.MaxQuantity, n.MinNotional, n.MaxNotional = r.MinQuantity, r.MaxQuantity, *r.MinNotional, r.MaxNotional
+		// Without a live price the market starts in the middle of its range, on
+		// the scale of its edges: a range of 1 to 10,000 starts at 100.
+		n.AnchorStart = oms.MoneyFromFloat(math.Sqrt(r.MinPrice.Float()*r.MaxPrice.Float())).RoundToTick(n.Tick).Clamp(n.BandLo, n.BandHi)
+		if m.VolPerSec == steadyVol && r.MinPrice < oms.MustMoney("1") && r.MaxPrice > oms.MustMoney("1") {
+			n.AnchorStart = oms.MustMoney("1")
+		}
+		if m.Tick != 0 && n != m {
+			return fmt.Errorf("the trading rules of %s changed while the simulator runs: restart it", m.Symbol)
+		}
+		bound[i] = n
 	}
+	copy(c.Markets, bound)
 	return nil
 }

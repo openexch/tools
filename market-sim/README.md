@@ -27,26 +27,20 @@ Gateway side: `GATEWAY_AUTH_MODES` and `STREAM_AUTH_MODES` include `api-key`, wi
 
 ## Installed market catalogs
 
-A build that binds an installed catalog lists `market-sim-catalog` in `market-sim -describe` (see below). Its version is raised whenever the market table changes; version 2 is the table below. Use `-markets=catalog:marketId:SYMBOL:baseAssetId:quoteAssetId,...` with the complete installed catalog, and `-faucet-max` with one entry per distinct asset. Market IDs and asset IDs are independent. Markets may share a base or a quote asset.
+The simulator trades any market of an installation and has no table of them. Use `-markets=catalog:marketId:SYMBOL:baseAssetId:quoteAssetId,...` with the markets to trade (up to 64), and `-faucet-max` with one entry per distinct asset of theirs. Market IDs and asset IDs are independent. Markets may share a base or a quote asset.
 
 ```text
--markets=catalog:1:BTC-USD:1:0,2:ETH-USD:2:0,3:SOL-USD:3:0,4:XRP-USD:4:0,5:DOGE-USD:5:0,6:BTC-USDT:1:6,7:ETH-USDT:2:6
--faucet-max=0:1000000,1:5,2:100,3:2000,4:100000,5:1000000,6:1000000
+-markets=catalog:1:BTC-USD:1:0,2:LINK-USD:2:0,3:BTC-USDT:1:3,4:USDT-USD:3:0
+-faucet-max=0:1000000,1:5,2:7000,3:1000000
 ```
 
-The installed profile supports any subset of these markets (`DefaultMarkets` in `config.go`):
+- **Rules.** Tick, lot, price range and the smallest and largest order, by quantity and by value, are read from `GET /api/v2/markets`, never given twice. Every asset must have scale 8. Each funding pass reads them again: a changed rule or binding stops that pass, since the agents trade by the first reading. The gateway may list more markets, for example one added while the exchange runs; those are not traded. The gateway does not report the core's price collar, order rate, open order and position limits: an order beyond them is refused and counted. The agents need about 50 open orders a user and a collar of at least 3%.
+- **Funding.** An asset's `-faucet-max` is both the per-deposit limit and what a normal bot holds of it. Each bot is funded in its own market's base and quote; depth bots get three times as much in paced deposits. Order sizes follow: at most 1/25 of the base holding.
+- **Price.** A pair follows its Binance stream, quotes in USD, USDT and USDC that of USDT. A pair Binance does not have moves by its own random walk, from the middle of its price range (1 to 10,000 starts at 100). A pair of two dollars, such as USDT-USD, stays at 1.
+- **Budget.** `-global-ops` is shared by all markets, so more markets mean fewer orders in each, not more load.
+- **Bots.** Ten per market by rising market ID, 900001 to 900640 for 64 markets, each with its API key. One shared canary trades the market with the highest ID and receives only that market's quote. In run mode, every three minutes balances below 90% of target are topped up.
 
-| Symbol | Tick | Lot and minimum quantity | Minimum price | Maximum price | Maximum quantity |
-|---|---|---|---|---|---|
-| BTC-USD, BTC-USDT | 0.01 | 0.00001 | 1000 | 1000000 | 9000 |
-| ETH-USD, ETH-USDT | 0.01 | 0.0001 | 50 | 50000 | 9000 |
-| SOL-USD | 0.01 | 0.001 | 1 | 5000 | 90000 |
-| XRP-USD | 0.0001 | 0.1 | 0.01 | 100 | 9000000 |
-| DOGE-USD | 0.00001 | 1 | 0.001 | 10 | 9000000 |
-
-Every asset has scale 8; every market has minimum notional 0 and maximum notional 9000000. Each funding pass compares all of these fields with the market and asset tables returned by `GET /api/v2/markets` before sending a deposit. A mismatch stops that pass. Only the simulator's own markets and their assets are compared: the gateway may list more, for example a market added while the exchange runs, and the simulator does not trade those. The initial check applies to seed, once and run modes. The gateway does not report the core's price collar, slippage, order rate, open order and position limits, so those are not compared.
-
-Use the default bot IDs and API keys. Set the per-deposit caps to the normal bot targets for the selected assets (USD and USDT 1000000, BTC 5, DOGE 1000000, ETH 100, SOL 2000, XRP 100000). Each bot is funded in its own market's base and quote. Each market has eight regular bots and two depth bots. Depth bots receive triple the targets in paced deposits. One shared canary trades the market with the highest ID and receives only that market's quote. In run mode, every three minutes the simulator checks for balances below 90% of target and tops them up.
+`market-sim -describe` lists `market-sim-catalog` at 3 for a build that works this way. Earlier versions trade a fixed table of markets.
 
 ## Auth and idempotency
 
@@ -99,7 +93,7 @@ and speaks (`requires`, here `gateway-api` as an inclusive `[min, max]` range) a
 | `-public-url` | `SIM_PUBLIC_URL` | public gateway edge probed by the CORS canary (empty: only the local gateway is probed, there is no `cors_public` check) |
 | `-edge-ws-url` | `SIM_EDGE_WS_URL` | public market-data WebSocket to watch, the path a visitor uses; required: empty registers `edge_feed_fresh` as a failing critical check with the text `SIM_EDGE_WS_URL not configured`, so the simulator reads unhealthy |
 | `-anchor-file` | `SIM_ANCHOR_FILE` | `anchors.json` (reference-price persistence, empty disables) |
-| `-markets` | | all markets in `DefaultMarkets`, or select symbols or an installed catalog |
+| `-markets` | | the sample markets of `DefaultMarkets`; symbols select some of them, `catalog:` gives an installation's own |
 | `-bot-base`, `-bots-per-market`, `-canary-bot` | | `900001`, `10`, `900999` |
 | `-global-ops` | | `100` gateway operations per second across all markets, shared evenly (see below) |
 
@@ -129,7 +123,7 @@ The market feed speaks the viewer protocol: one connection per market, one `subs
 
 - The reference price is the live mid. At start the simulator waits up to 15 s for the first live price of every market and takes it at once, before any order is sent; it replaces the price restored from `-anchor-file`. From then on a move is capped at 0.5% per update and 3% per minute, so after an outage the price returns to the live level step by step.
 - While the live source is down the GBM fallback continues from the last price. Its volatility is that of the real coin (50 to 95 percent a year). Artificial pumps and dumps run only then and move the price by 0.1 to 0.5 percent each.
-- Markets on the same base asset (BTC-USD and BTC-USDT) share one fallback walk, pumps and dumps included.
+- Markets of one base asset against a dollar (BTC-USD and BTC-USDT) share one fallback walk, pumps and dumps included.
 - `-global-ops` is dealt out evenly to the BUY and the SELL quotes of every market; what one does not use, the others may borrow. Quotes come before takers and noise when the budget is short.
 - The reference price stays 15% inside each edge of the engine band (minimum price x 1.15, maximum price x 0.85). When the live price is outside, that market sends no new orders and logs it until the price is back; the canary fails if it is the canary's market.
 - Agents space their prices by a quote step of about 1.5 basis points of the reference price: a whole number of ticks, at least one. Quantities are rounded down to whole lots, at least one lot.
@@ -138,8 +132,8 @@ The market feed speaks the viewer protocol: one connection per market, one `subs
 - Rejects arrive as 4xx/503 error bodies; an error carrying a core `reason` is turned back into a reject. The engine's own decision arrives later on the stream.
 - The sim sends no `clientOrderId`. The maker's orphan sweep cancels any order on its market it does not track, which is safe only because each bot user belongs to the sim alone.
 - The user stream delivers only live `order` frames to the agents. The rows of an orders snapshot (sent on subscribe and after a `resync`) move only the resume position; after a resync an agent learns its open orders from its periodic reconcile read (`GET /api/v2/orders`).
-- At start the sim refuses to run if a configured market id, symbol or tick differs from `GET /api/v2/markets`. Band, tick and lot per market live in `DefaultMarkets` in `config.go`.
-- Bot population: user ids from 900001 (10 per market by default, 900001 to 900070 for the seven markets) and the canary bot 900999, disjoint from dev and test user ranges. Overlapping ids are refused at start.
+- At start the sim refuses to run if a configured market id or symbol differs from `GET /api/v2/markets`. The sample markets also have their tick, lot and price range in `DefaultMarkets` in `config.go`, and a different tick is refused.
+- Bot population: user ids from 900001 (10 per market by default, 900001 to 900640 for 64 markets) and the canary bot 900999, disjoint from dev and test user ranges. Overlapping ids are refused at start.
 
 ## Packages
 

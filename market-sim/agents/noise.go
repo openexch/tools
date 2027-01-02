@@ -75,7 +75,7 @@ func (n *Noise) place(ctx context.Context) {
 	n.seq++
 	resp, err := n.Env.Client.CreateOrder(ctx, oms.CreateOrderRequest{
 		UserID: n.Bot, MarketID: n.Params.ID, Side: side, OrderType: "LIMIT",
-		TimeInForce: "GTC", Price: &price, Quantity: n.Params.quantity(qty),
+		TimeInForce: "GTC", Price: &price, Quantity: n.Params.quantity(qty, price),
 	})
 	if err != nil {
 		n.Env.Stats.Errors.Add(1)

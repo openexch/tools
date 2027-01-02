@@ -92,7 +92,7 @@ func main() {
 		if *devAuth || cfg.BotBase != 900001 || cfg.BotsPerMarket != 10 || cfg.CanaryBot != 900999 {
 			refuseConfig("-markets", "an installed catalog requires API keys and the default bot identities")
 		}
-		if err := cfg.checkCatalogCaps(); err != nil {
+		if err := cfg.fundFromCaps(); err != nil {
 			refuseConfig("SIM_FAUCET_MAX", "%v", err)
 		}
 	}
@@ -291,7 +291,8 @@ func keyedStats(ctx context.Context, k *oms.KeyedCounter, file string, every tim
 	}
 }
 
-// checkMarkets validates installed bindings against the gateway snapshot.
+// checkMarkets validates installed bindings against the gateway snapshot and
+// takes the markets' rules from it.
 // Sample symbol lists keep their original ID, symbol and tick checks.
 func checkMarkets(ctx context.Context, cfg *Config, client *oms.Client) error {
 	got, err := client.Catalog(ctx)
@@ -299,7 +300,7 @@ func checkMarkets(ctx context.Context, cfg *Config, client *oms.Client) error {
 		return err
 	}
 	if cfg.InstalledCatalog {
-		return cfg.verifyCatalog(got)
+		return cfg.bindRules(got)
 	}
 	byID := map[int]oms.MarketInfo{}
 	for _, m := range got.Markets {
@@ -335,18 +336,18 @@ func seed(ctx context.Context, cfg *Config, client *oms.Client) error {
 	var targets []accounts.Target
 	for i, m := range cfg.Markets {
 		for j, bot := range cfg.Bots(i) {
-			usd, base := cfg.USDFloat, m.BaseFloat
+			quote, base := m.QuoteFloat, m.BaseFloat
 			if j >= makersPerMarket+takersPerMarket && j < makersPerMarket+takersPerMarket+depthPerMarket {
-				usd, base = usd*3, base*3
+				quote, base = quote*3, base*3
 			}
 			targets = append(targets, accounts.Target{
-				UserID: bot, USDAsset: m.QuoteAssetID, USD: usd,
+				UserID: bot, USDAsset: m.QuoteAssetID, USD: quote,
 				BaseAsset: m.BaseAssetID, BaseFloat: base,
 			})
 		}
 	}
 	// The canary places bids and needs only its market's quote asset.
-	targets = append(targets, accounts.Target{UserID: cfg.CanaryBot, USDAsset: cfg.CanaryMarket().QuoteAssetID, USD: cfg.USDFloat})
+	targets = append(targets, accounts.Target{UserID: cfg.CanaryBot, USDAsset: cfg.CanaryMarket().QuoteAssetID, USD: cfg.CanaryMarket().QuoteFloat})
 	s := &accounts.Seeder{Client: client, FaucetMax: cfg.FaucetMax, Workers: cfg.SeedWorkers, FaucetInterval: cfg.FaucetInterval}
 	// Retry the whole pass on transient failure (e.g. the core briefly
 	// unavailable at boot): a crash here disarms the sim service and takes the
@@ -399,13 +400,13 @@ func onceCheck(ctx context.Context, cfg *Config, client *oms.Client) error {
 
 	// Fund the canary enough for one far bid.
 	s := &accounts.Seeder{Client: client, FaucetMax: cfg.FaucetMax, Workers: cfg.SeedWorkers, FaucetInterval: cfg.FaucetInterval}
-	if _, err := s.Seed(ctx, []accounts.Target{{UserID: bot, USDAsset: m.QuoteAssetID, USD: cfg.USDFloat}}); err != nil {
+	if _, err := s.Seed(ctx, []accounts.Target{{UserID: bot, USDAsset: m.QuoteAssetID, USD: m.QuoteFloat}}); err != nil {
 		return err
 	}
 
 	// Bid pinned to the band floor: deep out of the money, engine-legal.
 	price := m.BandLo.RoundToTick(m.Tick)
-	qty := m.Quantity(m.MinQty)
+	qty := m.Limits().Quantity(m.MinQty, price)
 	resp, err := client.CreateOrder(ctx, oms.CreateOrderRequest{
 		UserID: bot, MarketID: m.ID, Side: "BUY", OrderType: "LIMIT",
 		TimeInForce: "GTC", Price: &price, Quantity: qty,

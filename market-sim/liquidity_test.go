@@ -235,9 +235,8 @@ type marketDepth struct {
 
 // simulate runs the simulator's own agents, schedulers and governor on a
 // virtual clock: warmup, then one sample of every book a second.
-func simulate(t *testing.T, globalOps, direction float64, warmup, length time.Duration) (map[string]*marketDepth, *memExchange, *agents.Stats) {
+func simulate(t *testing.T, cfg Config, globalOps, direction float64, warmup, length time.Duration) (map[string]*marketDepth, *memExchange, *agents.Stats) {
 	t.Helper()
-	cfg := installedSeven(t)
 	now := time.Now()
 	begin := now
 	clock := func() time.Time { return now }
@@ -311,10 +310,15 @@ func simulate(t *testing.T, globalOps, direction float64, warmup, length time.Du
 // sides, whatever the price does.
 func TestBooksStayFullOnTheInstalledBudget(t *testing.T) {
 	const globalOps, warmup, length = 40, 2 * time.Minute, 10 * time.Minute
+	cfg := installedSeven(t)
+	bind(t, &cfg, DefaultMarkets())
+	for i, m := range DefaultMarkets() {
+		cfg.Markets[i].AnchorStart = m.AnchorStart // a price of the day, not the middle of the range
+	}
 	for name, direction := range map[string]float64{"rising": 1, "falling": -1, "calm": 0} {
 		t.Run(name, func(t *testing.T) {
-			got, x, stats := simulate(t, globalOps, direction, warmup, length)
-			for _, m := range DefaultMarkets() {
+			got, x, stats := simulate(t, cfg, globalOps, direction, warmup, length)
+			for _, m := range cfg.Markets {
 				d := got[m.Symbol]
 				n := float64(d.samples)
 				t.Logf("%-9s full %5.1f%%  bids min %2d avg %4.1f  asks min %2d avg %4.1f  spread avg %4.1f max %5.1f bps  one-sided %d", m.Symbol,
