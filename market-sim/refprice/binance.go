@@ -5,16 +5,20 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/openexch/tools/market-sim/logline"
 )
 
 // BinanceSource follows real Binance public streams (@bookTicker for the
-// mid, @trade for taker flow). Markets with the same Binance symbol share one
-// pair of streams.
+// mid, @trade for taker flow) of every market over one connection. Markets with
+// the same Binance symbol share its streams, and a symbol Binance does not list
+// delivers nothing.
 // It reconnects on failure and drops rather than blocks on a slow consumer.
 type BinanceSource struct {
 	baseURL string // wss://stream.binance.com:9443/ws
@@ -89,24 +93,25 @@ func (b *BinanceSource) Start() {
 	ctx, cancel := context.WithCancel(context.Background())
 	b.cancel = cancel
 	symbols := map[string][]string{} // binance sym -> sim symbols
+	var order []string
 	for _, m := range b.markets {
-		if m.BinanceSym != "" {
-			symbols[m.BinanceSym] = append(symbols[m.BinanceSym], m.Symbol)
+		if m.BinanceSym == "" {
+			continue
 		}
+		if symbols[m.BinanceSym] == nil {
+			order = append(order, m.BinanceSym)
+		}
+		symbols[m.BinanceSym] = append(symbols[m.BinanceSym], m.Symbol)
 	}
-	outage := newOutageLog(b.Name(), 2*len(symbols))
-	for bin, sims := range symbols {
-		bin, sims := bin, sims
-		b.wg.Add(2)
-		go func() {
-			defer b.wg.Done()
-			b.streamLoop(ctx, outage, sims, bin+"@bookTicker", b.handleBookTicker)
-		}()
-		go func() {
-			defer b.wg.Done()
-			b.streamLoop(ctx, outage, sims, bin+"@trade", b.handleTrade)
-		}()
+	if len(order) == 0 {
+		return
 	}
+	outage := newOutageLog(b.Name(), 1)
+	b.wg.Add(1)
+	go func() {
+		defer b.wg.Done()
+		b.streamLoop(ctx, outage, symbols, order)
+	}()
 }
 
 func (b *BinanceSource) Stop() {
@@ -121,50 +126,114 @@ func (b *BinanceSource) Stop() {
 	}
 }
 
-func (b *BinanceSource) streamLoop(ctx context.Context, outage *outageLog, sims []string, stream string, handle func([]string, []byte)) {
-	url := b.baseURL + "/" + stream
-	for {
+// subscribePause keeps the requests of a connection under Binance's limit of
+// five messages a second.
+const subscribePause = 250 * time.Millisecond
+
+type binanceRequest struct {
+	Method string   `json:"method"`
+	Params []string `json:"params"`
+	ID     int      `json:"id"`
+}
+
+func subscription(id int, symbols ...string) binanceRequest {
+	r := binanceRequest{Method: "SUBSCRIBE", ID: id}
+	for _, s := range symbols {
+		r.Params = append(r.Params, s+"@bookTicker", s+"@trade")
+	}
+	return r
+}
+
+func (b *BinanceSource) streamLoop(ctx context.Context, outage *outageLog, symbols map[string][]string, order []string) {
+	const stream = "market streams"
+	for ctx.Err() == nil {
+		conn, _, err := websocket.DefaultDialer.DialContext(ctx, b.baseURL, nil)
+		pause := 5 * time.Second
+		if err != nil {
+			err = fmt.Errorf("dial error: %w", err)
+		} else {
+			pause = time.Second
+			err = b.read(ctx, conn, symbols, order, func() { outage.delivered(stream) })
+			conn.Close()
+		}
+		if ctx.Err() == nil {
+			outage.failed(stream, err)
+		}
 		select {
 		case <-ctx.Done():
-			return
-		default:
+		case <-time.After(pause):
 		}
-		conn, _, err := websocket.DefaultDialer.DialContext(ctx, url, nil)
+	}
+}
+
+// read subscribes to every symbol at once and hands on what conn delivers until
+// it fails. If Binance refuses that request, each symbol is asked for by
+// itself, so one it does not take costs only its own price.
+func (b *BinanceSource) read(ctx context.Context, conn *websocket.Conn, symbols map[string][]string, order []string, delivered func()) error {
+	defer context.AfterFunc(ctx, func() { conn.Close() })()
+	if err := conn.WriteJSON(subscription(1, order...)); err != nil {
+		return fmt.Errorf("subscribe: %w", err)
+	}
+	var single sync.WaitGroup
+	quit := make(chan struct{})
+	defer single.Wait()
+	defer close(quit)
+	for first := true; ; {
+		conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+		_, msg, err := conn.ReadMessage()
 		if err != nil {
-			if ctx.Err() == nil {
-				outage.failed(stream, fmt.Errorf("dial error: %w", err))
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(5 * time.Second):
-			}
+			return fmt.Errorf("read error: %w", err)
+		}
+		var head struct {
+			EventType string          `json:"e"`
+			EventTime json.RawMessage `json:"E"` // keeps "E" out of "e"
+			Symbol    string          `json:"s"`
+			ID        int             `json:"id"`
+			Error     json.RawMessage `json:"error"`
+			Message   string          `json:"msg"` // an error without an object
+		}
+		if json.Unmarshal(msg, &head) != nil {
 			continue
 		}
-		for delivers := false; ; {
-			select {
-			case <-ctx.Done():
-				conn.Close()
-				return
-			default:
+		if head.Symbol == "" {
+			if len(head.Error) == 0 {
+				if head.Message == "" {
+					continue
+				}
+				head.ID, head.Error = 1, msg
 			}
-			conn.SetReadDeadline(time.Now().Add(30 * time.Second))
-			_, msg, err := conn.ReadMessage()
-			if err != nil {
-				outage.failed(stream, fmt.Errorf("read error: %w", err))
-				conn.Close()
-				break
+			if head.ID != 1 {
+				if i := head.ID - 2; i >= 0 && i < len(order) {
+					logline.Warnf("[refprice/%s] no live price for %v: %s", b.Name(), symbols[order[i]], head.Error)
+				}
+				continue
 			}
-			if !delivers {
-				delivers = true
-				outage.delivered(stream)
-			}
-			handle(sims, msg)
+			logline.Warnf("[refprice/%s] the common subscription was refused, asking symbol by symbol: %s", b.Name(), head.Error)
+			single.Add(1)
+			go func() {
+				defer single.Done()
+				for i, sym := range order {
+					select {
+					case <-quit:
+						return
+					case <-time.After(subscribePause):
+					}
+					conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+					if conn.WriteJSON(subscription(i+2, sym)) != nil {
+						return // the read fails too
+					}
+				}
+			}()
+			continue
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(time.Second):
+		if first {
+			first = false
+			delivered()
+		}
+		if sims := symbols[strings.ToLower(head.Symbol)]; head.EventType == "trade" {
+			b.handleTrade(sims, msg)
+		} else {
+			b.handleBookTicker(sims, msg)
 		}
 	}
 }

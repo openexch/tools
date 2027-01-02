@@ -35,7 +35,7 @@ func installedSeven(t *testing.T) Config {
 	if cfg.FaucetMax, err = parseFaucetMax(sevenCaps); err != nil {
 		t.Fatal(err)
 	}
-	if err := cfg.checkCatalogCaps(); err != nil {
+	if err := cfg.fundFromCaps(); err != nil {
 		t.Fatal(err)
 	}
 	cfg.FaucetInterval = -1
@@ -65,9 +65,6 @@ func TestMarketTable(t *testing.T) {
 			t.Errorf("got  %s\nwant %s", got, want[i])
 		}
 	}
-	if maxNotional != oms.MustMoney("9000000") {
-		t.Errorf("maximum notional %s", maxNotional)
-	}
 }
 
 func TestSevenMarketUsersDoNotCollide(t *testing.T) {
@@ -87,20 +84,19 @@ func TestSevenMarketUsersDoNotCollide(t *testing.T) {
 func TestCapsNameEveryDistinctAssetOnce(t *testing.T) {
 	for _, bad := range []string{
 		strings.TrimSuffix(sevenCaps, ",6:1000000"),
-		strings.Replace(sevenCaps, "6:1000000", "6:5", 1),
 		strings.Replace(sevenCaps, "6:1000000", "7:1000000", 1),
 		sevenCaps + ",7:5",
 	} {
 		cfg := installedSeven(t)
 		cfg.FaucetMax, _ = parseFaucetMax(bad)
-		if cfg.checkCatalogCaps() == nil {
+		if cfg.fundFromCaps() == nil {
 			t.Errorf("accepted %s", bad)
 		}
 	}
 }
 
-// gatewayCatalog is the /markets answer that matches cfg.
-func gatewayCatalog(cfg Config) string {
+// gatewayCatalog is the /markets answer that lists them.
+func gatewayCatalog(list []MarketSpec) string {
 	var markets, assets []string
 	seen := map[int]bool{}
 	asset := func(id int, code string) {
@@ -109,13 +105,13 @@ func gatewayCatalog(cfg Config) string {
 			assets = append(assets, fmt.Sprintf(`{"assetId":"%d","code":"%s","scale":8}`, id, code))
 		}
 	}
-	for _, m := range cfg.Markets {
+	for _, m := range list {
 		base, quote := m.Codes()
 		asset(m.BaseAssetID, base)
 		asset(m.QuoteAssetID, quote)
 		markets = append(markets, fmt.Sprintf(`{"marketId":"%d","symbol":"%s","baseAsset":"%s","quoteAsset":"%s","baseAssetId":"%d","quoteAssetId":"%d",
-"tickSize":"%s","lotSize":"%s","minPrice":"%s","maxPrice":"%s","minQuantity":"%s","maxQuantity":"%s","minNotional":"0","maxNotional":"9000000"}`,
-			m.ID, m.Symbol, base, quote, m.BaseAssetID, m.QuoteAssetID, m.Tick, m.Lot, m.BandLo, m.BandHi, m.Lot, m.MaxQuantity))
+"tickSize":"%s","lotSize":"%s","minPrice":"%s","maxPrice":"%s","minQuantity":"%s","maxQuantity":"%s","minNotional":"%s","maxNotional":"%s"}`,
+			m.ID, m.Symbol, base, quote, m.BaseAssetID, m.QuoteAssetID, m.Tick, m.Lot, m.BandLo, m.BandHi, m.MinQuantity, m.MaxQuantity, m.MinNotional, m.MaxNotional))
 	}
 	return `{"configVersion":1,"markets":[` + strings.Join(markets, ",") + `],"assets":[` + strings.Join(assets, ",") + `]}`
 }
@@ -124,7 +120,7 @@ func gatewayCatalog(cfg Config) string {
 // share only the base.
 func TestSevenMarketFunding(t *testing.T) {
 	cfg := installedSeven(t)
-	catalog := gatewayCatalog(cfg)
+	catalog := gatewayCatalog(DefaultMarkets())
 	var mu sync.Mutex
 	paid := map[int64]map[int]oms.Money{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -169,12 +165,12 @@ func TestSevenMarketFunding(t *testing.T) {
 			if j == 7 || j == 8 {
 				mult = 3
 			}
-			if got := paid[bot]; len(got) != 2 || got[m.BaseAssetID] != m.BaseFloat*mult || got[m.QuoteAssetID] != cfg.USDFloat*mult {
+			if got := paid[bot]; len(got) != 2 || got[m.BaseAssetID] != m.BaseFloat*mult || got[m.QuoteAssetID] != m.QuoteFloat*mult {
 				t.Errorf("%s bot %d got %v", m.Symbol, bot, got)
 			}
 		}
 	}
-	if got := paid[cfg.CanaryBot]; len(got) != 1 || got[6] != cfg.USDFloat {
+	if got := paid[cfg.CanaryBot]; len(got) != 1 || got[6] != cfg.CanaryMarket().QuoteFloat {
 		t.Errorf("the canary of %s got %v", cfg.CanaryMarket().Symbol, got)
 	}
 }
@@ -270,7 +266,7 @@ func TestAgentOrdersFitTheMarket(t *testing.T) {
 				Symbol: m.Symbol, AnchorStart: price, BandLo: m.BandLo.Float(), BandHi: m.BandHi.Float(), MarginPct: 15}})
 			mid := oms.MoneyFromFloat(price)
 			step := oms.MoneyFromFloat(price * 0.00015).RoundToTick(m.Tick)
-			params := agents.MarketParams{ID: m.ID, Symbol: m.Symbol, Tick: m.Tick, Lot: m.Lot, MaxQuantity: m.MaxQuantity,
+			params := agents.MarketParams{ID: m.ID, Symbol: m.Symbol, Tick: m.Tick, Limits: m.Limits(),
 				BandLo: m.BandLo, BandHi: m.BandHi, MinQty: m.MinQty, MaxQty: m.MaxQty, BaseFloat: m.BaseFloat.Float(), BaseAssetID: m.BaseAssetID}
 			env := agents.Env{Client: client, Router: router, Stats: agents.NewStats(),
 				Feed: marketFeed(t, m.ID, mid, step, 17), Governor: agents.NewGovernor(1e6, []int{m.ID}, 1e6, 1e6, time.Now)}
@@ -354,7 +350,7 @@ func TestAgentsPauseOutsideTheMargin(t *testing.T) {
 	if err := router.AwaitLive(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	params := agents.MarketParams{ID: m.ID, Symbol: m.Symbol, Tick: m.Tick, Lot: m.Lot, MaxQuantity: m.MaxQuantity,
+	params := agents.MarketParams{ID: m.ID, Symbol: m.Symbol, Tick: m.Tick, Limits: m.Limits(),
 		BandLo: m.BandLo, BandHi: m.BandHi, MinQty: m.MinQty, MaxQty: m.MaxQty}
 	env := agents.Env{Client: client, Router: router, Stats: agents.NewStats(),
 		Feed: marketFeed(t, m.ID, oms.MustMoney("100000"), oms.MustMoney("15"), 10), Governor: agents.NewGovernor(1e6, []int{m.ID}, 1e6, 1e6, time.Now)}
@@ -379,9 +375,8 @@ func (o *onePrice) Healthy() bool                  { return true }
 func (o *onePrice) Start()                         {}
 func (o *onePrice) Stop()                          {}
 
-// The interface version belongs to the market table: raise it with the table.
 func TestCatalogInterfaceVersion(t *testing.T) {
-	if v := describeBuild().Provides["market-sim-catalog"]; v != 2 {
+	if v := describeBuild().Provides["market-sim-catalog"]; v != 3 {
 		t.Fatalf("market-sim-catalog %d", v)
 	}
 }
@@ -394,7 +389,7 @@ func TestFallbackWalksArePerBaseAsset(t *testing.T) {
 	for _, w := range walks {
 		vol[w.Symbol] = w.VolPerSec
 	}
-	want := map[string]float64{"BTC": 0.00009, "ETH": 0.000125, "SOL": 0.00016, "XRP": 0.000145, "DOGE": 0.00017}
+	want := map[string]float64{"BTC": usualVol, "ETH": usualVol, "SOL": usualVol, "XRP": usualVol, "DOGE": usualVol}
 	if len(walks) != len(want) || !reflect.DeepEqual(vol, want) {
 		t.Fatalf("walks %+v", walks)
 	}

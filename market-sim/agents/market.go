@@ -22,13 +22,13 @@ type MarketParams struct {
 	ID     int
 	Symbol string
 	Tick   oms.Money
-	Lot    oms.Money // also the smallest order
-	// MaxQuantity is the engine's largest order; MaxQty is the agents' own cap.
-	MaxQuantity oms.Money
-	BandLo      oms.Money
-	BandHi      oms.Money
-	MinQty      float64
-	MaxQty      float64
+	// Limits are the exchange's bounds on one order; MinQty and MaxQty are the
+	// agents' own.
+	Limits oms.OrderLimits
+	BandLo oms.Money
+	BandHi oms.Money
+	MinQty float64
+	MaxQty float64
 	// BaseFloat is the per-bot base-asset funding target (inventory pivot).
 	BaseFloat float64
 	// BaseAssetID for balance lookups during reconcile.
@@ -152,9 +152,9 @@ func (p MarketParams) offsetSteps(m oms.Money, n int, step oms.Money) oms.Money 
 	return (m + oms.Money(n)*step).Clamp(p.BandLo, p.BandHi)
 }
 
-// quantity is q as an order quantity the engine accepts.
-func (p MarketParams) quantity(q float64) oms.Money {
-	return oms.QuantityFromFloat(q, p.Lot, p.MaxQuantity)
+// quantity is q as an order quantity the engine accepts at price.
+func (p MarketParams) quantity(q float64, price oms.Money) oms.Money {
+	return p.Limits.Quantity(q, price)
 }
 
 // paused reports whether the market takes no new orders: a breaker or operator

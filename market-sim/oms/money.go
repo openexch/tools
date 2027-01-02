@@ -3,6 +3,7 @@ package oms
 import (
 	"fmt"
 	"math"
+	"math/big"
 	"strings"
 )
 
@@ -123,6 +124,50 @@ func (m Money) RoundToTick(tick Money) Money {
 func QuantityFromFloat(q float64, lot, max Money) Money {
 	m := MoneyFromFloat(q)
 	return (m - m%lot).Clamp(lot, max)
+}
+
+// OrderLimits are an exchange's bounds on one order of a market.
+type OrderLimits struct {
+	Lot                      Money
+	MinQuantity, MaxQuantity Money
+	MinNotional, MaxNotional Money // price times quantity; a zero maximum is no bound
+}
+
+// Quantity is q as an order quantity the market accepts at price: whole lots,
+// at least the smallest and at most the largest order, by quantity and by
+// value. Where no quantity meets all of them the smallest one is returned and
+// the exchange refuses it.
+func (l OrderLimits) Quantity(q float64, price Money) Money {
+	least, most := l.MinQuantity, l.MaxQuantity
+	if price > 0 {
+		if n := notionalQuantity(l.MinNotional, price, true); n > least {
+			least = n
+		}
+		if n := notionalQuantity(l.MaxNotional, price, false); l.MaxNotional > 0 && n < most {
+			most = n
+		}
+	}
+	if over := least % l.Lot; over != 0 {
+		least += l.Lot - over
+	}
+	if most -= most % l.Lot; most < least {
+		return least
+	}
+	return QuantityFromFloat(math.Min(q, most.Float()), l.Lot, most).Clamp(least, most)
+}
+
+// notionalQuantity is the quantity worth notional at price, exact to one unit.
+func notionalQuantity(notional, price Money, up bool) Money {
+	n := new(big.Int).Mul(big.NewInt(int64(notional)), big.NewInt(int64(MustMoney("1"))))
+	rest := new(big.Int)
+	n.QuoRem(n, big.NewInt(int64(price)), rest)
+	if up && rest.Sign() > 0 {
+		n.Add(n, big.NewInt(1))
+	}
+	if !n.IsInt64() {
+		return math.MaxInt64 / 2
+	}
+	return min(Money(n.Int64()), math.MaxInt64/2)
 }
 
 // Clamp bounds m to [lo, hi].

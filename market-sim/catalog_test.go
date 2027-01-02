@@ -23,7 +23,7 @@ func TestInstalledCatalogSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.FaucetMax, _ = parseFaucetMax("4:1000000,1:1000000,0:5,2:100,3:2000,5:100000")
-	if err := cfg.checkCatalogCaps(); err != nil {
+	if err := cfg.fundFromCaps(); err != nil {
 		t.Fatal(err)
 	}
 	for i, expected := range []string{"BTC-USD", "DOGE-USD", "ETH-USD", "SOL-USD", "XRP-USD"} {
@@ -32,17 +32,13 @@ func TestInstalledCatalogSelection(t *testing.T) {
 			t.Fatalf("market %d got %+v", i+1, m)
 		}
 	}
-	cfg.FaucetMax[0] = oms.MustMoney("10000")
-	if cfg.checkCatalogCaps() == nil {
-		t.Fatal("accepted a USD limit on BTC")
-	}
 	delete(cfg.FaucetMax, 0)
-	if cfg.checkCatalogCaps() == nil {
+	if cfg.fundFromCaps() == nil {
 		t.Fatal("accepted missing BTC limit")
 	}
 	for _, bad := range []string{
 		"catalog:", "catalog:1:BTC-USD:0", "catalog:0:BTC-USD:0:4", "catalog:65:BTC-USD:0:4",
-		"catalog:1:BTC-USD:0:64", "catalog:1:BTC-USD:0:0", "catalog:1:EUR-USD:0:4",
+		"catalog:1:BTC-USD:0:64", "catalog:1:BTC-USD:0:0", "catalog:1:USD-USD:4:4", "catalog:1:BTC:0:4", "catalog:1:BTC-USD-X:0:4",
 		"catalog:1:BTC-USD:0:4,1:ETH-USD:1:4", "catalog:1:BTC-USD:0:4,2:BTC-USD:1:4",
 		"catalog:1:BTC-USD:0:4,2:ETH-USD:0:4", "catalog:1:BTC-USD:0:4,2:ETH-USD:1:3",
 		"catalog:1:BTC-USD:0:4,2:ETH-USD:4:4", "catalog:1:BTC-USD:0:4,6:BTC-USDT:1:5",
@@ -70,6 +66,9 @@ func installedBTC(t *testing.T) Config {
 	}
 	cfg.FaucetInterval = -1
 	cfg.FaucetMax, _ = parseFaucetMax("0:5,4:1000000")
+	if err := cfg.fundFromCaps(); err != nil {
+		t.Fatal(err)
+	}
 	return cfg
 }
 
@@ -81,11 +80,9 @@ func TestInstalledCatalogRejectsBeforeFundingOrOrders(t *testing.T) {
 		{`"baseAssetId":"0",`, ""}, {`"baseAssetId":"0"`, `"baseAssetId":null`},
 		{`"quoteAssetId":"4"`, `"quoteAssetId":"0"`}, {`"assetId":"0"`, `"assetId":"4"`},
 		{`"code":"BTC"`, `"code":"SOL"`}, {`"scale":8`, `"scale":7`},
-		{`"tickSize":"0.01"`, `"tickSize":"1"`}, {`"lotSize":"0.00001"`, `"lotSize":"0.00000001"`},
-		{`"minPrice":"1000"`, `"minPrice":"50000"`}, {`"maxPrice":"1000000"`, `"maxPrice":"150000"`},
-		{`"minQuantity":"0.00001"`, `"minQuantity":"0.00000001"`}, {`"maxQuantity":"9000"`, `"maxQuantity":"1000000"`},
-		{`"minNotional":"0",`, ""}, {`"minNotional":"0"`, `"minNotional":"1"`},
-		{`"maxNotional":"9000000"`, `"maxNotional":"92233720368.54775807"`},
+		{`"tickSize":"0.01",`, ""}, {`"lotSize":"0.00001"`, `"lotSize":"0"`},
+		{`"minPrice":"1000"`, `"minPrice":"1000000"`}, {`"maxQuantity":"9000"`, `"maxQuantity":"0"`},
+		{`"minNotional":"0",`, ""}, {`"minNotional":"0"`, `"minNotional":"9000001"`}, {`,"maxNotional":"9000000"`, ""},
 	} {
 		t.Run(change[0], func(t *testing.T) {
 			body := strings.Replace(btcCatalog, change[0], change[1], 1)
@@ -132,7 +129,10 @@ func TestInstalledCatalogAcceptsMoreGatewayMarkets(t *testing.T) {
 		if err := json.Unmarshal([]byte(body), &got); err != nil {
 			t.Fatal(err)
 		}
-		return cfg.verifyCatalog(got)
+		return cfg.bindRules(got)
+	}
+	if err := verify(btcCatalog); err != nil {
+		t.Fatal(err)
 	}
 	grown := withAdded(addedMarket, addedAsset)
 	if err := verify(grown); err != nil {
@@ -233,7 +233,7 @@ func TestInstalledCatalogFundingAndCanary(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if status != "CANCELLED" || len(paid) != 21 || paid[[2]int{900999, 4}] != cfg.USDFloat {
+	if status != "CANCELLED" || len(paid) != 21 || paid[[2]int{900999, 4}] != cfg.Markets[0].QuoteFloat {
 		t.Fatalf("canary %q or incorrect funding: %v", status, paid)
 	}
 	for id := 900001; id <= 900010; id++ {
@@ -241,7 +241,7 @@ func TestInstalledCatalogFundingAndCanary(t *testing.T) {
 		if id == 900008 || id == 900009 {
 			mult = 3
 		}
-		if paid[[2]int{id, 0}] != oms.MustMoney("5")*mult || paid[[2]int{id, 4}] != cfg.USDFloat*mult {
+		if paid[[2]int{id, 0}] != oms.MustMoney("5")*mult || paid[[2]int{id, 4}] != cfg.Markets[0].QuoteFloat*mult {
 			t.Errorf("bot %d got incorrect assets or amounts: %v", id, paid)
 		}
 	}

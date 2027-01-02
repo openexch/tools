@@ -2,10 +2,12 @@ package refprice
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -226,10 +228,10 @@ func TestRegimesRunOnlyOnTheFallback(t *testing.T) {
 	}
 }
 
-// Two markets on one Binance symbol both get the price, over one connection a
-// stream.
-func TestBinanceMarketsShareASymbol(t *testing.T) {
-	paths, quit := make(chan string, 16), make(chan struct{})
+// binanceServer answers each subscription with answer's frames and counts the
+// connections.
+func binanceServer(t *testing.T, answer func(binanceRequest) []string) (url string, conns *atomic.Int32) {
+	conns = &atomic.Int32{}
 	up := websocket.Upgrader{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := up.Upgrade(w, r, nil)
@@ -237,35 +239,63 @@ func TestBinanceMarketsShareASymbol(t *testing.T) {
 			return
 		}
 		defer c.Close()
-		paths <- r.URL.Path
-		if strings.HasSuffix(r.URL.Path, "@bookTicker") {
-			c.WriteMessage(websocket.TextMessage, []byte(`{"s":"BTCUSDT","b":"45338.00","B":"1","a":"45340.00","A":"2"}`))
+		conns.Add(1)
+		for {
+			var req binanceRequest
+			if c.ReadJSON(&req) != nil {
+				return
+			}
+			for _, f := range answer(req) {
+				c.WriteMessage(websocket.TextMessage, []byte(f))
+			}
 		}
-		<-quit
 	}))
-	defer srv.Close()
-	src := NewBinanceSource("ws"+strings.TrimPrefix(srv.URL, "http"),
-		[]BinanceMarket{{Symbol: "BTC-USD", BinanceSym: "btcusdt"}, {Symbol: "BTC-USDT", BinanceSym: "btcusdt"}})
-	src.Start()
-	got := map[string]float64{}
-	for len(got) < 2 {
-		select {
-		case tk := <-src.Ticks():
-			got[tk.Symbol] = tk.Mid
-		case <-time.After(5 * time.Second):
-			t.Fatalf("prices %v", got)
-		}
+	t.Cleanup(srv.Close)
+	return "ws" + strings.TrimPrefix(srv.URL, "http"), conns
+}
+
+const btcTicker = `{"u":1,"s":"BTCUSDT","b":"45338.00","B":"1","a":"45340.00","A":"2"}`
+
+// Two markets on one Binance symbol both get the price, every market comes over
+// one connection, and a symbol Binance does not know costs the others nothing,
+// whether its answer to the common request is silence or a refusal.
+func TestBinanceMarketsShareOneConnection(t *testing.T) {
+	for name, refuses := range map[string]bool{"unknown symbol is silent": false, "unknown symbol is refused": true} {
+		t.Run(name, func(t *testing.T) {
+			url, conns := binanceServer(t, func(r binanceRequest) []string {
+				all := strings.Join(r.Params, " ")
+				if refuses && strings.Contains(all, "ownusdt") {
+					return []string{fmt.Sprintf(`{"error":{"code":2,"msg":"Invalid request"},"id":%d}`, r.ID)}
+				}
+				out := []string{fmt.Sprintf(`{"result":null,"id":%d}`, r.ID)}
+				if strings.Contains(all, "btcusdt@bookTicker") {
+					out = append(out, btcTicker)
+				}
+				if strings.Contains(all, "btcusdt@trade") {
+					out = append(out, `{"e":"trade","E":1783264589022,"s":"BTCUSDT","t":1,"p":"45339","q":"0.5","T":1783264589020,"m":true,"M":true}`)
+				}
+				return out
+			})
+			src := NewBinanceSource(url, []BinanceMarket{{Symbol: "OWN-USD", BinanceSym: "ownusdt"},
+				{Symbol: "BTC-USD", BinanceSym: "btcusdt"}, {Symbol: "BTC-USDT", BinanceSym: "btcusdt"}})
+			src.Start()
+			defer src.Stop()
+			price, side := map[string]float64{}, map[string]string{}
+			for len(price) < 2 || len(side) < 2 {
+				select {
+				case tk := <-src.Ticks():
+					if tk.TakerSide != "" {
+						side[tk.Symbol] = tk.TakerSide
+					} else {
+						price[tk.Symbol] = tk.Mid
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatalf("prices %v, trades %v", price, side)
+				}
+			}
+			if price["BTC-USD"] != 45339 || price["BTC-USDT"] != 45339 || side["BTC-USD"] != "SELL" || conns.Load() != 1 {
+				t.Fatalf("prices %v, trades %v, %d connections", price, side, conns.Load())
+			}
+		})
 	}
-	if got["BTC-USD"] != 45339 || got["BTC-USDT"] != 45339 {
-		t.Fatalf("prices %v", got)
-	}
-	<-paths
-	<-paths
-	select {
-	case p := <-paths:
-		t.Fatalf("a third connection: %s", p)
-	case <-time.After(200 * time.Millisecond):
-	}
-	close(quit)
-	src.Stop()
 }

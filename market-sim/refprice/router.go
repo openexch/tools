@@ -18,6 +18,9 @@ import (
 // once orders may be out the rolling 60s move stays under the circuit-breaker
 // threshold (5%/60s server-side; we cap well below it).
 //
+// A market the live source has no price for follows its fallback walk, whatever
+// source is active.
+//
 // A live price outside the band margin is not followed and not clamped: the
 // market is marked OutOfBand and its agents send no new orders until the live
 // price is back inside.
@@ -77,6 +80,7 @@ type MarketState struct {
 // walk is one fallback price path: its regime and the markets that follow it.
 type walk struct {
 	name    string
+	steady  bool // no regimes
 	regime  *regime
 	members []*MarketState
 }
@@ -110,6 +114,7 @@ type anchorAt struct {
 type MarketBand struct {
 	Symbol      string
 	Walk        string // the fallback walk this market follows; markets may share one; "" = its own
+	Steady      bool   // a pair that stands still, such as USDT-USD: no pumps and dumps
 	AnchorStart float64
 	BandLo      float64
 	BandHi      float64
@@ -144,7 +149,7 @@ func NewRouter(live, fallback Source, bands []MarketBand) *Router {
 		}
 		w := r.walks[name]
 		if w == nil {
-			w = &walk{name: name, regime: newRegime(b.AnchorStart)}
+			w = &walk{name: name, steady: b.Steady, regime: newRegime(b.AnchorStart)}
 			r.walks[name] = w
 		}
 		w.members = append(w.members, s)
@@ -342,9 +347,11 @@ func (r *Router) consume(from string, t RefTick) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if from == r.fallback.Name() {
-		if w := r.walks[t.Symbol]; w != nil && from == r.active && t.LogReturn != 0 {
+		if w := r.walks[t.Symbol]; w != nil && t.LogReturn != 0 {
 			for _, s := range w.members {
-				r.move(s, s.Anchor*math.Exp(t.LogReturn))
+				if r.walking(s) {
+					r.move(s, s.Anchor*math.Exp(t.LogReturn))
+				}
 			}
 		}
 		return
@@ -364,6 +371,9 @@ func (r *Router) consume(from string, t RefTick) {
 		return
 	}
 	if t.Mid > 0 && !math.IsInf(t.Mid, 1) {
+		if s.live == 0 {
+			s.Drift = 0
+		}
 		s.live = t.Mid
 		if from == r.active {
 			r.follow(s)
@@ -371,9 +381,15 @@ func (r *Router) consume(from string, t RefTick) {
 	}
 }
 
+// walking: the market's price comes from its fallback walk.
+func (r *Router) walking(s *MarketState) bool {
+	return r.active == r.fallback.Name() || r.released && s.live == 0
+}
+
 // advance moves the clock of the price by dt. On the fallback source the
 // regimes run, ON TOP of that source's returns; on the live source a gap the
-// move caps left between the anchor and the live price closes.
+// move caps left between the anchor and the live price closes, and a market
+// without a live price has its regimes too.
 func (r *Router) advance(dt time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -381,11 +397,19 @@ func (r *Router) advance(dt time.Duration) {
 		for _, s := range r.statuses {
 			r.follow(s)
 		}
-		return
 	}
 	for _, w := range r.walks {
-		ret := w.regime.step(w.name, w.members[0].Anchor, dt)
+		var members []*MarketState
 		for _, s := range w.members {
+			if r.walking(s) {
+				members = append(members, s)
+			}
+		}
+		if len(members) == 0 || w.steady {
+			continue
+		}
+		ret := w.regime.step(w.name, members[0].Anchor, dt)
+		for _, s := range members {
 			s.Drift = w.regime.drift
 			if ret != 0 {
 				r.move(s, s.Anchor*math.Exp(ret))

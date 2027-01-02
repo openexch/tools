@@ -29,7 +29,8 @@ type Canary struct {
 	Tick     oms.Money
 	BandLo   oms.Money
 	BandHi   oms.Money
-	Qty      oms.Money
+	Qty      float64 // the order is this or the market's smallest
+	Limits   oms.OrderLimits
 
 	Interval time.Duration // default 20s
 	SLA      time.Duration // per-leg deadline, default 5s
@@ -77,12 +78,12 @@ func (c *Canary) cycle(ctx context.Context) (bool, string) {
 	}
 	start := time.Now()
 
-	// 5% below the anchor: deep out of the money but inside the collar.
-	price := oms.MoneyFromFloat(state.Anchor*0.95).RoundToTick(c.Tick).Clamp(c.BandLo, c.BandHi)
+	// 2% below the anchor: out of the money but inside the collar.
+	price := oms.MoneyFromFloat(state.Anchor*0.98).RoundToTick(c.Tick).Clamp(c.BandLo, c.BandHi)
 	c.seq++
 	resp, err := c.Client.CreateOrder(ctx, oms.CreateOrderRequest{
 		UserID: c.Bot, MarketID: c.MarketID, Side: "BUY", OrderType: "LIMIT",
-		TimeInForce: "GTC", Price: &price, Quantity: c.Qty,
+		TimeInForce: "GTC", Price: &price, Quantity: c.Limits.Quantity(c.Qty, price),
 	})
 	if err != nil {
 		return false, "create: " + err.Error()

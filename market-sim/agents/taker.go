@@ -88,7 +88,7 @@ func (t *Taker) Tick(ctx context.Context, dt time.Duration) {
 	t.seq++
 	resp, err := t.Env.Client.CreateOrder(ctx, oms.CreateOrderRequest{
 		UserID: t.Bot, MarketID: t.Params.ID, Side: side, OrderType: "LIMIT",
-		TimeInForce: "IOC", Price: &price, Quantity: t.Params.quantity(qty),
+		TimeInForce: "IOC", Price: &price, Quantity: t.Params.quantity(qty, price),
 	})
 	if err != nil {
 		t.Env.Stats.Errors.Add(1)
